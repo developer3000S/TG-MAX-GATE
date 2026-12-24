@@ -55,8 +55,9 @@ abstract class GatewayDatabase : RoomDatabase() {
         private suspend fun ensureSeeded(db: GatewayDatabase) {
             runCatching {
                 val sqlDb = db.openHelper.writableDatabase
-                sqlDb.execSQL("DELETE FROM egress_rules WHERE pattern = 'platform-api2.max.ru'")
-                sqlDb.execSQL("DELETE FROM checklist_items WHERE id IN ('max_1','max_2','max_3','max_4','max_5')")
+                sqlDb.execSQL("DELETE FROM egress_rules WHERE pattern IN ('platform-api2.max.ru', 'api.telegram.org')")
+                sqlDb.execSQL("DELETE FROM checklist_items WHERE id IN ('max_1','max_2','max_3','max_4','max_5','sec_1','sec_3','sec_4','prv_2')")
+                sqlDb.execSQL("DELETE FROM discovered_chats WHERE source = 'BOT_API'")
             }
             if (db.egressRuleDao().count() == 0) {
                 db.egressRuleDao().insertAll(SpecSeedData.egressRules)
@@ -69,9 +70,9 @@ abstract class GatewayDatabase : RoomDatabase() {
                 db.auditLogDao().insert(
                     AuditLogEntity(
                         actor = "Система",
-                        action = "INIT_SPEC_V3",
-                        target = "Конфигурация Ревизии 3.0",
-                        detail = "Загружены allowlist egress, матрица конвертации (16 типов) и чек-лист production (15 пунктов)",
+                        action = "INIT_WEB_BRIDGE",
+                        target = "Локальный автомост MAX ↔ TG",
+                        detail = "Загружены allowlist egress, матрица конвертации (16 типов) и чек-лист безопасности",
                         severity = "INFO"
                     )
                 )

@@ -64,9 +64,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.network.EndpointCheckResult
 import com.example.domain.GatewayLogic
 import com.example.ui.GatewayUiState
+import com.example.ui.bridge.WebBridgeState
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.GlassCard
 import com.example.ui.components.InfoBanner
@@ -82,7 +82,8 @@ import java.util.Locale
 @Composable
 fun DashboardScreen(
     state: GatewayUiState,
-    onRunWatchdog: () -> Unit,
+    bridgeState: WebBridgeState,
+    onToggleAutoRelay: () -> Unit,
     onRunPurge: () -> Unit,
     onOpenWebSession: (com.example.domain.MessengerTarget) -> Unit,
     onOpenRelay: () -> Unit,
@@ -93,7 +94,6 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     var showSplitterSheet by remember { mutableStateOf(false) }
-    val isUserWeb = state.settings.connectionMode == "USER_WEB"
 
     LazyColumn(
         modifier = modifier
@@ -104,16 +104,16 @@ fun DashboardScreen(
     ) {
         item {
             HeroGatewayBanner(
-                state = state,
-                isUserWeb = isUserWeb,
-                onOpenWebMax = { onOpenWebSession(com.example.domain.MessengerTarget.MAX) },
-                onOpenSettings = onOpenSettings
+                autoRelayEnabled = state.settings.autoRelayEnabled,
+                maxWsConnected = bridgeState.maxWsConnected,
+                relayedCount = bridgeState.relayedCount,
+                onOpenWebMax = { onOpenWebSession(com.example.domain.MessengerTarget.MAX) }
             )
         }
 
         item {
             SectionHeader(
-                title = "Обычная авторизация (без бота)",
+                title = "Автомост MAX ↔ TG на телефоне",
                 actionLabel = "Мост пересылки",
                 onAction = onOpenRelay
             )
@@ -257,20 +257,21 @@ fun DashboardScreen(
 
         item {
             SectionHeader(
-                title = "Подписки Webhook и Watchdog",
-                actionLabel = if (state.isCheckingNetwork) "Проверка…" else "Проверить",
-                onAction = { if (!state.isCheckingNetwork) onRunWatchdog() }
+                title = "Состояние автодублирования",
+                actionLabel = "Параметры",
+                onAction = onOpenSettings
             )
         }
 
         item {
-            WatchdogStatusCard(
-                tgResult = state.tgCheckResult,
-                vpsResult = state.vpsCheckResult,
-                hasVps = state.settings.vpsBaseUrl.isNotBlank(),
-                isChecking = state.isCheckingNetwork,
-                lastCheckTs = state.lastWatchdogTimestamp,
-                onCheckNow = onRunWatchdog
+            AutoBridgeStatusCard(
+                autoRelayEnabled = state.settings.autoRelayEnabled,
+                keepScreenOn = state.settings.keepScreenOn,
+                intervalSec = state.settings.relayIntervalSec,
+                activeMappings = state.activeMappingsCount,
+                bridgeState = bridgeState,
+                onToggleAutoRelay = onToggleAutoRelay,
+                onOpenSessions = { onOpenWebSession(com.example.domain.MessengerTarget.MAX) }
             )
         }
 
@@ -423,8 +424,8 @@ fun DashboardScreen(
         item {
             InfoBanner(
                 icon = Icons.Outlined.Bolt,
-                title = "Обычный вход без создания бота",
-                body = "Вкладка «Сессии» открывает официальные web.max.ru и web.telegram.org (вход по номеру или QR-коду). Чтобы переслать сообщение из MAX или Telegram, нажмите «Поделиться» → «TG-MAX Шлюз».",
+                title = "Прямое дублирование без VPS и токенов",
+                body = "Войдите в MAX Web и Telegram Web во вкладке «Сессии» и создайте связку. Новые сообщения из MAX (WebSocket) и открытого чата Telegram Web дублируются автоматически, пока приложение открыто на экране.",
                 tone = BadgeTone.PRIMARY
             )
         }
@@ -444,10 +445,10 @@ fun DashboardScreen(
 
 @Composable
 private fun HeroGatewayBanner(
-    state: GatewayUiState,
-    isUserWeb: Boolean,
-    onOpenWebMax: () -> Unit,
-    onOpenSettings: () -> Unit
+    autoRelayEnabled: Boolean,
+    maxWsConnected: Boolean,
+    relayedCount: Int,
+    onOpenWebMax: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -486,13 +487,13 @@ private fun HeroGatewayBanner(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     StatusPill(
-                        text = if (isUserWeb) "ВЕБ-СЕССИИ · БЕЗ БОТА" else "РЕЖИМ A · BOT API",
-                        tone = if (isUserWeb) BadgeTone.SUCCESS else BadgeTone.PRIMARY,
+                        text = if (autoRelayEnabled) "АВТОМОСТ АКТИВЕН" else "АВТОМОСТ НА ПАУЗЕ",
+                        tone = if (autoRelayEnabled) BadgeTone.SUCCESS else BadgeTone.WARNING,
                         dot = true
                     )
                     StatusPill(
-                        text = if (isUserWeb) "ОФИЦ. ВХОД" else if (state.isConfigured) "ТОКЕНЫ ЗАДАНЫ" else "ОЖИДАЕТ",
-                        tone = if (isUserWeb || state.isConfigured) BadgeTone.SUCCESS else BadgeTone.WARNING
+                        text = if (maxWsConnected) "MAX WS: OK" else "ОЖИДАНИЕ WS",
+                        tone = if (maxWsConnected) BadgeTone.SUCCESS else BadgeTone.NEUTRAL
                     )
                 }
 
@@ -504,11 +505,7 @@ private fun HeroGatewayBanner(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (isUserWeb) {
-                            "Обычная авторизация (номер / QR) + мост пересылки"
-                        } else {
-                            "Telegram Bot API и VPS · Zero-History · TLS 1.3"
-                        },
+                        text = "Локальный веб-мост без VPS и ботов · Zero-History",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -519,25 +516,25 @@ private fun HeroGatewayBanner(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Button(
-                        onClick = if (isUserWeb) onOpenWebMax else onOpenSettings,
+                        onClick = onOpenWebMax,
                         modifier = Modifier
                             .height(40.dp)
                             .testTag("hero_configure_button"),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
                     ) {
                         Icon(
-                            imageVector = if (isUserWeb) Icons.Outlined.Sync else Icons.Outlined.Settings,
+                            imageVector = Icons.Outlined.Sync,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isUserWeb) "Открыть сессии" else "Настроить Telegram",
+                            text = "Открыть сессии",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
                     StatusPill(
-                        text = "152-ФЗ · РФ",
+                        text = "Переслано: $relayedCount",
                         tone = BadgeTone.INFO
                     )
                 }
@@ -547,13 +544,14 @@ private fun HeroGatewayBanner(
 }
 
 @Composable
-private fun WatchdogStatusCard(
-    tgResult: EndpointCheckResult?,
-    vpsResult: EndpointCheckResult?,
-    hasVps: Boolean,
-    isChecking: Boolean,
-    lastCheckTs: Long?,
-    onCheckNow: () -> Unit
+private fun AutoBridgeStatusCard(
+    autoRelayEnabled: Boolean,
+    keepScreenOn: Boolean,
+    intervalSec: Int,
+    activeMappings: Int,
+    bridgeState: WebBridgeState,
+    onToggleAutoRelay: () -> Unit,
+    onOpenSessions: () -> Unit
 ) {
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
@@ -569,72 +567,84 @@ private fun WatchdogStatusCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Outlined.Webhook,
+                        imageVector = Icons.Outlined.Bolt,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Проверка Telegram Bot API и VPS",
+                        text = "Встроенный ретранслятор",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                if (isChecking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Text(
-                        text = lastCheckTs?.let { fmt.format(Date(it)) } ?: "Не запускался",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Text(
+                    text = bridgeState.lastRelayAt?.let { fmt.format(Date(it)) } ?: "Интервал ${intervalSec}с",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            BridgeStatusRow(
+                name = "MAX WebSocket (вх./исх.)",
+                host = "wss://ws-api.oneme.ru/websocket",
+                ok = bridgeState.maxWsConnected,
+                statusText = if (bridgeState.maxWsConnected) "ПОДКЛЮЧЁН" else "ОЖИДАЕТ ВХОДА",
+                hint = if (bridgeState.maxWsConnected) "Слушает opcode 128 и отправляет через opcode 64" else "Откройте MAX Web во вкладке «Сессии»"
+            )
+            BridgeStatusRow(
+                name = "Telegram Web A",
+                host = "https://web.telegram.org/a/",
+                ok = bridgeState.tgCommitted && bridgeState.tgAlive,
+                statusText = if (bridgeState.tgOpenChatId.isNotBlank()) "ЧАТ ${bridgeState.tgOpenChatId}" else "ГОТОВ",
+                hint = if (bridgeState.tgOpenChatId.isNotBlank()) "Активен опрос новых сообщений в открытом чате" else "Для TG → MAX держите нужный чат открытым в TG Web"
+            )
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusPill(text = "Переслано: ${bridgeState.relayedCount}", tone = BadgeTone.SUCCESS)
+                StatusPill(text = "Связок: $activeMappings", tone = BadgeTone.PRIMARY)
+                if (keepScreenOn) {
+                    StatusPill(text = "ЭКРАН ВКЛ", tone = BadgeTone.INFO)
                 }
             }
 
-            EndpointRow(
-                name = "Telegram Bot API",
-                host = "api.telegram.org",
-                result = tgResult,
-                hint = "setWebhook + X-Telegram-Bot-Api-Secret-Token"
+            Text(
+                text = bridgeState.lastRelayStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (hasVps || vpsResult != null) {
-                EndpointRow(
-                    name = "VPS Admin API",
-                    host = vpsResult?.host ?: "WireGuard 10.8.0.1",
-                    result = vpsResult,
-                    hint = "Только внутренняя сеть WireGuard"
-                )
-            }
 
-            FilledTonalButton(
-                onClick = onCheckNow,
-                enabled = !isChecking,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("watchdog_check_button")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Проверить Telegram / VPS")
+                Button(
+                    onClick = onToggleAutoRelay,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("dashboard_toggle_auto_relay")
+                ) {
+                    Text(if (autoRelayEnabled) "Поставить на паузу" else "Включить автомост", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onOpenSessions,
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Сессии", maxLines = 1)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun EndpointRow(
+private fun BridgeStatusRow(
     name: String,
     host: String,
-    result: EndpointCheckResult?,
+    ok: Boolean,
+    statusText: String,
     hint: String
 ) {
     Surface(
@@ -661,17 +671,15 @@ private fun EndpointRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                val (label, tone) = when {
-                    result == null -> "ОЖИДАЕТ" to BadgeTone.NEUTRAL
-                    result.ok -> "${result.latencyMs} мс · OK" to BadgeTone.SUCCESS
-                    result.httpStatus != null -> "HTTP ${result.httpStatus}" to BadgeTone.WARNING
-                    else -> "ОШИБКА" to BadgeTone.ERROR
-                }
-                StatusPill(text = label, tone = tone, dot = result != null)
+                StatusPill(
+                    text = statusText,
+                    tone = if (ok) BadgeTone.SUCCESS else BadgeTone.WARNING,
+                    dot = true
+                )
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = result?.let { "${it.summary}: ${it.detail}" } ?: hint,
+                text = hint,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

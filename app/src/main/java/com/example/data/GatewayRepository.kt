@@ -8,23 +8,16 @@ import com.example.data.local.DlqEntryEntity
 import com.example.data.local.EgressRuleEntity
 import com.example.data.local.FallbackPolicyEntity
 import com.example.data.local.GatewayDatabase
-import com.example.data.network.EndpointCheckResult
-import com.example.data.network.GatewayNetworkClient
 import com.example.data.prefs.GatewaySettings
 import com.example.data.prefs.GatewaySettingsStore
-import com.example.domain.ChatDiscoveryResult
 import com.example.domain.ChatSource
 import com.example.domain.DiscoveredChat
 import com.example.domain.GatewayLogic
 import com.example.domain.MessengerTarget
 import java.security.MessageDigest
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
 
 data class PurgeSummary(
     val mappingsRemoved: Int,
@@ -43,20 +36,6 @@ class GatewayRepository(
     private val db: GatewayDatabase,
     private val settingsStore: GatewaySettingsStore
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    @Volatile
-    private var cachedAllowedHosts: Set<String> = setOf("web.max.ru", "web.telegram.org", "api.telegram.org")
-    @Volatile
-    private var cachedBlockedPatterns: Set<String> = setOf(
-        "tracker-api.vk-analytics.ru",
-        "*.rustore.ru",
-        "sdk-api.apptracer.ru",
-        "*.firebaseio.com",
-        "fcm.googleapis.com",
-        "dns.google"
-    )
-
     val mappings: Flow<List<ChatMappingEntity>> = db.chatMappingDao().observeAll()
     val dlqEntries: Flow<List<DlqEntryEntity>> = db.dlqDao().observeAll()
     val auditLogs: Flow<List<AuditLogEntity>> = db.auditLogDao().observeAll()
@@ -78,46 +57,6 @@ class GatewayRepository(
         }
     }
     val settings: Flow<GatewaySettings> = settingsStore.settingsFlow
-
-    private val networkClient = GatewayNetworkClient(
-        allowedHostsProvider = { cachedAllowedHosts },
-        blockedPatternsProvider = { cachedBlockedPatterns },
-        onEgressBlocked = { host ->
-            scope.launch {
-                logAudit(
-                    action = "EGRESS_BLOCKED",
-                    target = host,
-                    detail = "Сработал deny-by-default egress-контроль при сетевом вызове",
-                    severity = "SECURITY"
-                )
-            }
-        }
-    )
-
-    init {
-        scope.launch {
-            db.egressRuleDao().observeAll().collect { rules ->
-                val activeAllow = rules.filter { it.ruleType == "ALLOW" && it.isEnabled }
-                    .map { it.pattern.lowercase() }
-                    .toSet()
-                val activeBlock = rules.filter { it.ruleType == "BLOCK" && it.isEnabled }
-                    .map { it.pattern.lowercase() }
-                    .toSet()
-                val vpsHost = GatewayLogic.normalizeHost(settingsStore.settingsFlow.first().vpsBaseUrl)
-                cachedAllowedHosts = if (vpsHost.isNotBlank()) activeAllow + vpsHost else activeAllow
-                cachedBlockedPatterns = activeBlock
-            }
-        }
-    }
-
-    suspend fun refreshAllowedVpsHost(vpsBaseUrl: String) {
-        val rules = db.egressRuleDao().observeAll().first()
-        val activeAllow = rules.filter { it.ruleType == "ALLOW" && it.isEnabled }
-            .map { it.pattern.lowercase() }
-            .toSet()
-        val vpsHost = GatewayLogic.normalizeHost(vpsBaseUrl)
-        cachedAllowedHosts = if (vpsHost.isNotBlank()) activeAllow + vpsHost else activeAllow
-    }
 
     suspend fun saveMapping(mapping: ChatMappingEntity) {
         val isNew = mapping.id == 0L
@@ -378,54 +317,70 @@ class GatewayRepository(
 
     suspend fun saveSettings(settings: GatewaySettings) {
         settingsStore.save(settings)
-        refreshAllowedVpsHost(settings.vpsBaseUrl)
         logAudit(
             action = "SETTINGS_SAVE",
-            target = "Режим ${settings.connectionMode}",
-            detail = "Лимит ${settings.maxRpsLimit} rps, tmpfs ${settings.tmpfsQuotaMb} МБ, TTL ${settings.metadataTtlDays} дн, попыток ${settings.maxRetryAttempts}",
+            target = "Автомост: ${if (settings.autoRelayEnabled) "ВКЛ" else "ПАУЗА"}",
+            detail = "Интервал ${settings.relayIntervalSec} с, экран ${if (settings.keepScreenOn) "не гаснет" else "обычный"}, лимит ${settings.maxRpsLimit} rps, TTL ${settings.metadataTtlDays} дн",
             severity = "INFO"
         )
+    }
+
+    suspend fun setAutoRelayEnabled(enabled: Boolean) {
+        settingsStore.setAutoRelayEnabled(enabled)
+        logAudit(
+            action = if (enabled) "AUTO_RELAY_ON" else "AUTO_RELAY_OFF",
+            target = "Автомост MAX ↔ TG",
+            detail = if (enabled) "Автоматическое дублирование между веб-сессиями включено" else "Автоматическое дублирование поставлено на паузу",
+            severity = "INFO"
+        )
+    }
+
+    suspend fun setKeepScreenOn(enabled: Boolean) {
+        settingsStore.setKeepScreenOn(enabled)
     }
 
     suspend fun setSessionLoggedIn(target: MessengerTarget, loggedIn: Boolean) {
         settingsStore.setSessionLoggedIn(target, loggedIn)
     }
 
-    suspend fun checkTelegramWebhook(settings: GatewaySettings): EndpointCheckResult {
-        val res = networkClient.checkTelegramWebhook(settings.tgBotToken)
+    suspend fun logAutoRelayEvent(
+        mappingTitle: String,
+        direction: String,
+        charCount: Int,
+        ok: Boolean,
+        detail: String,
+        sourceChatId: String = "",
+        sourceMessageId: String = ""
+    ) {
+        val arrow = if (direction == "TG_TO_MAX") "TG → MAX" else "MAX → TG"
+        val hash = sha256Prefix("$mappingTitle:$direction:$charCount:${System.currentTimeMillis()}")
         logAudit(
-            action = "CHECK_TG_HOOK",
-            target = res.host,
-            detail = "${res.summary} (${res.latencyMs} мс)",
-            severity = if (res.ok) "INFO" else "WARN"
+            action = if (ok) "AUTO_RELAY_OK" else "AUTO_RELAY_ERR",
+            target = "${mappingTitle.ifBlank { "Связка" }} ($arrow)",
+            detail = "$detail · $charCount симв., хэш #$hash. Тело не сохранено.",
+            severity = if (ok) "INFO" else "WARN"
         )
-        return res
-    }
-
-    suspend fun checkVpsHealth(settings: GatewaySettings): EndpointCheckResult {
-        refreshAllowedVpsHost(settings.vpsBaseUrl)
-        val res = networkClient.checkVpsHealth(settings.vpsBaseUrl, settings.vpsAdminToken)
-        logAudit(
-            action = "CHECK_VPS_HEALTH",
-            target = res.host,
-            detail = "${res.summary} (${res.latencyMs} мс)",
-            severity = if (res.ok) "INFO" else "WARN"
-        )
-        return res
-    }
-
-    suspend fun discoverTelegramChats(settings: GatewaySettings): ChatDiscoveryResult {
-        val res = networkClient.discoverTelegramChats(settings.tgBotToken)
-        if (res.chats.isNotEmpty()) {
-            saveDiscoveredChats(res.chats)
-            logAudit(
-                action = "DISCOVER_TG_CHATS",
-                target = "api.telegram.org",
-                detail = "Обнаружено метаданных чатов Telegram: ${res.chats.size}",
-                severity = "INFO"
+        if (!ok && sourceChatId.isNotBlank()) {
+            val rawKey = GatewayLogic.buildIdempotencyKey(
+                platform = if (direction == "MAX_TO_TG") "max" else "tg",
+                chatId = sourceChatId,
+                messageId = sourceMessageId.ifBlank { System.currentTimeMillis().toString() }
+            )
+            db.dlqDao().insert(
+                DlqEntryEntity(
+                    idempotencyKey = rawKey,
+                    direction = direction,
+                    sourceChatId = sourceChatId,
+                    sourceMessageId = sourceMessageId.ifBlank { "auto" },
+                    payloadHash = hash,
+                    httpStatus = 0,
+                    errorCode = detail.take(40),
+                    errorClass = "RETRYABLE",
+                    attempts = 1,
+                    maxAttempts = settingsStore.settingsFlow.first().maxRetryAttempts
+                )
             )
         }
-        return res
     }
 
     suspend fun logRelayEvent(direction: String, charCount: Int, parts: Int) {
@@ -434,6 +389,23 @@ class GatewayRepository(
             action = "USER_RELAY_SENT",
             target = if (direction == "TG_TO_MAX") "Telegram → MAX" else "MAX → Telegram",
             detail = "Передано $charCount симв. (частей: $parts), хэш #$hash. Тело не сохранено.",
+            severity = "INFO"
+        )
+    }
+
+    suspend fun logHistorySyncEvent(
+        mappingTitle: String,
+        direction: String,
+        limit: Int,
+        charCount: Int,
+        parts: Int
+    ) {
+        val hash = sha256Prefix("$mappingTitle:$direction:$limit:$charCount:${System.currentTimeMillis()}")
+        val arrow = if (direction == "TG_TO_MAX") "TG → MAX" else "MAX → TG"
+        logAudit(
+            action = "HISTORY_SYNC",
+            target = "$mappingTitle ($arrow)",
+            detail = "Пакет до $limit сообщ., $charCount симв. (частей: $parts), хэш #$hash. Тело не сохранено.",
             severity = "INFO"
         )
     }

@@ -39,26 +39,37 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.local.ChatMappingEntity
 import com.example.domain.MessengerTarget
+import com.example.ui.bridge.WebBridgeManager
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.HistorySyncSheet
 import com.example.ui.components.RelayBridgeSheet
 import com.example.ui.components.StatusPill
 import com.example.ui.screens.AuditSettingsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.MappingsScreen
 import com.example.ui.screens.SessionsScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 enum class GatewayTab(
     val title: String,
@@ -76,11 +87,17 @@ enum class GatewayTab(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GatewayApp(
+    bridgeManager: WebBridgeManager,
     incomingSharedText: String? = null,
     onConsumeSharedText: () -> Unit = {},
+    onKeepScreenOnChanged: (Boolean) -> Unit = {},
     viewModel: GatewayViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val bridgeState by bridgeManager.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     var currentTab by remember { mutableStateOf(GatewayTab.DASHBOARD) }
     var activeWebTarget by remember { mutableStateOf(MessengerTarget.MAX) }
     var pendingChatIdToOpen by remember { mutableStateOf<String?>(null) }
@@ -88,7 +105,53 @@ fun GatewayApp(
     var mappingEditorSignal by remember { mutableIntStateOf(0) }
     var relaySheetOpen by remember { mutableStateOf(false) }
     var relayInitialText by remember { mutableStateOf("") }
+    var relayInitialMappingId by remember { mutableStateOf<Long?>(null) }
+    var syncSheetMapping by remember { mutableStateOf<ChatMappingEntity?>(null) }
+    var syncSheetDirection by remember { mutableStateOf("TG_TO_MAX") }
+    var syncSheetLimit by remember { mutableIntStateOf(50) }
+    var syncSheetInitialText by remember { mutableStateOf("") }
+    var activeSyncBarMapping by remember { mutableStateOf<ChatMappingEntity?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Keep screen awake when dedicated auto-relay bridge mode is active
+    LaunchedEffect(state.settings.autoRelayEnabled, state.settings.keepScreenOn) {
+        onKeepScreenOnChanged(state.settings.autoRelayEnabled && state.settings.keepScreenOn)
+    }
+
+    // Keep bridge config synced with mappings and toggle
+    LaunchedEffect(state.mappings, state.settings.autoRelayEnabled) {
+        bridgeManager.syncConfig(state.mappings, state.settings.autoRelayEnabled)
+        if (state.settings.autoRelayEnabled) {
+            bridgeManager.ensureBothCreatedForAutoRelay()
+        }
+    }
+
+    // Automatic on-device relay tick loop (works across all tabs while app is open)
+    LaunchedEffect(state.settings.autoRelayEnabled, state.settings.relayIntervalSec) {
+        if (!state.settings.autoRelayEnabled) return@LaunchedEffect
+        val intervalMs = (state.settings.relayIntervalSec.coerceIn(2, 10)) * 1000L
+        delay(2_000)
+        while (isActive) {
+            bridgeManager.tickRelay()
+            delay(intervalMs)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, state.settings.autoRelayEnabled, activeWebTarget) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> bridgeManager.onHostResume(
+                    keepAlive = state.settings.autoRelayEnabled,
+                    showMax = activeWebTarget == MessengerTarget.MAX,
+                    showTg = activeWebTarget == MessengerTarget.TELEGRAM
+                )
+                Lifecycle.Event.ON_PAUSE -> bridgeManager.onHostPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(incomingSharedText) {
         if (!incomingSharedText.isNullOrBlank()) {
@@ -105,12 +168,11 @@ fun GatewayApp(
         }
     }
 
-    // Return to Dashboard on system Back from secondary tabs
     BackHandler(enabled = currentTab != GatewayTab.DASHBOARD) {
         currentTab = GatewayTab.DASHBOARD
     }
 
-    val isUserWebMode = state.settings.connectionMode == "USER_WEB"
+    val autoOn = state.settings.autoRelayEnabled
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -131,8 +193,16 @@ fun GatewayApp(
                     actions = {
                         Box(modifier = Modifier.padding(end = 12.dp)) {
                             StatusPill(
-                                text = if (isUserWebMode) "ВЕБ-ВХОД" else "BOT API",
-                                tone = if (isUserWebMode) BadgeTone.SUCCESS else BadgeTone.PRIMARY,
+                                text = when {
+                                    autoOn && bridgeState.maxWsConnected -> "АВТОМОСТ: OK"
+                                    autoOn -> "АВТОМОСТ"
+                                    else -> "ПАУЗА"
+                                },
+                                tone = when {
+                                    autoOn && bridgeState.maxWsConnected -> BadgeTone.SUCCESS
+                                    autoOn -> BadgeTone.PRIMARY
+                                    else -> BadgeTone.WARNING
+                                },
                                 dot = true
                             )
                         }
@@ -225,13 +295,15 @@ fun GatewayApp(
                     when (currentTab) {
                         GatewayTab.DASHBOARD -> DashboardScreen(
                             state = state,
-                            onRunWatchdog = viewModel::runWatchdogChecks,
+                            bridgeState = bridgeState,
+                            onToggleAutoRelay = viewModel::toggleAutoRelay,
                             onRunPurge = viewModel::runPurgeJob,
                             onOpenWebSession = { target ->
                                 activeWebTarget = target
                                 currentTab = GatewayTab.SESSIONS
                             },
                             onOpenRelay = {
+                                bridgeManager.clearDirectSendStatus()
                                 relayInitialText = ""
                                 relaySheetOpen = true
                             },
@@ -250,6 +322,8 @@ fun GatewayApp(
                             }
                         )
                         GatewayTab.SESSIONS -> SessionsScreen(
+                            bridgeManager = bridgeManager,
+                            autoRelayEnabled = state.settings.autoRelayEnabled,
                             activeTarget = activeWebTarget,
                             availableMaxChats = state.availableMaxChats,
                             availableTgChats = state.availableTgChats,
@@ -257,13 +331,28 @@ fun GatewayApp(
                             onConsumePendingChatId = { pendingChatIdToOpen = null },
                             onSelectTarget = { activeWebTarget = it },
                             onOpenRelay = {
+                                bridgeManager.clearDirectSendStatus()
                                 relayInitialText = ""
                                 relaySheetOpen = true
                             },
                             onLogSessionEvent = viewModel::logSessionEvent,
                             onChatsDiscovered = viewModel::mergeWebSessionChats,
-                            onSessionAuthDetected = viewModel::onSessionAuthDetected,
-                            onCookiesCleared = viewModel::onSessionCookiesCleared
+                            onCookiesCleared = viewModel::onSessionCookiesCleared,
+                            syncBarTitle = activeSyncBarMapping?.title,
+                            syncBarLimit = syncSheetLimit,
+                            onSyncMessagesCaptured = { captured ->
+                                val targetMapping = activeSyncBarMapping
+                                if (targetMapping != null) {
+                                    syncSheetInitialText = captured
+                                    syncSheetMapping = targetMapping
+                                    if (captured.isBlank()) {
+                                        viewModel.showMessage("Видимые сообщения не найдены. Прокрутите чат или вставьте текст вручную.")
+                                    } else {
+                                        viewModel.showMessage("Захвачено видимых сообщений (${captured.length} симв.).")
+                                    }
+                                }
+                            },
+                            onDismissSyncBar = { activeSyncBarMapping = null }
                         )
                         GatewayTab.MAPPINGS -> MappingsScreen(
                             mappings = state.mappings,
@@ -284,6 +373,22 @@ fun GatewayApp(
                             onSaveMapping = viewModel::saveMapping,
                             onToggleEnabled = viewModel::toggleMappingEnabled,
                             onDeleteMapping = viewModel::deleteMapping,
+                            onSyncMapping = { mapping ->
+                                bridgeManager.clearDirectSendStatus()
+                                syncSheetDirection = if (mapping.direction == "MAX_TO_TG") "MAX_TO_TG" else "TG_TO_MAX"
+                                syncSheetLimit = 50
+                                syncSheetInitialText = ""
+                                syncSheetMapping = mapping
+                            },
+                            onRelayMapping = { mapping ->
+                                bridgeManager.clearDirectSendStatus()
+                                relayInitialText = ""
+                                relayInitialMappingId = mapping.id
+                                relaySheetOpen = true
+                            },
+                            autoRelayEnabled = state.settings.autoRelayEnabled,
+                            maxWsConnected = bridgeState.maxWsConnected,
+                            onToggleAutoRelay = viewModel::toggleAutoRelay,
                             openEditorSignal = mappingEditorSignal
                         )
                         GatewayTab.SETTINGS -> AuditSettingsScreen(
@@ -296,7 +401,6 @@ fun GatewayApp(
                             settings = state.settings,
                             initialTab = settingsInitialTab,
                             onSaveSettings = viewModel::saveSettings,
-                            onRunWatchdog = viewModel::runWatchdogChecks,
                             onRunPurge = viewModel::runPurgeJob,
                             onTestHost = viewModel::testEgressHost,
                             onAddRule = viewModel::addEgressRule,
@@ -319,13 +423,25 @@ fun GatewayApp(
     if (relaySheetOpen) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { relaySheetOpen = false },
+            onDismissRequest = {
+                relaySheetOpen = false
+                relayInitialMappingId = null
+            },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             RelayBridgeSheet(
                 initialText = relayInitialText,
                 mappings = state.mappings,
+                initialMappingId = relayInitialMappingId,
+                isSendingDirect = bridgeState.isSendingDirect,
+                directSendStatus = bridgeState.directSendStatus,
+                onSendDirect = { target, chatId, msgText, title, dir ->
+                    scope.launch {
+                        val res = bridgeManager.sendDirect(target, chatId, msgText, title, dir)
+                        viewModel.showMessage(res.summary)
+                    }
+                },
                 onRelaySent = { dir, chars, parts ->
                     viewModel.logRelaySent(dir, chars, parts)
                 },
@@ -334,7 +450,65 @@ fun GatewayApp(
                     pendingChatIdToOpen = chatId
                     currentTab = GatewayTab.SESSIONS
                 },
-                onClose = { relaySheetOpen = false }
+                onClose = {
+                    relaySheetOpen = false
+                    relayInitialMappingId = null
+                }
+            )
+        }
+    }
+
+    syncSheetMapping?.let { mapping ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = {
+                syncSheetMapping = null
+                syncSheetInitialText = ""
+            },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            HistorySyncSheet(
+                mapping = mapping,
+                initialDirection = syncSheetDirection,
+                initialLimit = syncSheetLimit,
+                initialText = syncSheetInitialText,
+                isSendingDirect = bridgeState.isSendingDirect,
+                directSendStatus = bridgeState.directSendStatus,
+                onOpenSourceChat = { target, chatId, dir, lim ->
+                    syncSheetDirection = dir
+                    syncSheetLimit = lim
+                    activeSyncBarMapping = mapping
+                    syncSheetMapping = null
+                    activeWebTarget = target
+                    pendingChatIdToOpen = chatId
+                    currentTab = GatewayTab.SESSIONS
+                },
+                onOpenDestinationChat = { target, chatId ->
+                    syncSheetMapping = null
+                    syncSheetInitialText = ""
+                    activeSyncBarMapping = null
+                    activeWebTarget = target
+                    pendingChatIdToOpen = chatId
+                    currentTab = GatewayTab.SESSIONS
+                },
+                onSendDirectPart = { target, chatId, text, dir, lim, totalParts, onDone ->
+                    scope.launch {
+                        val res = bridgeManager.sendDirect(target, chatId, text, mapping.title, dir)
+                        if (res.ok) {
+                            viewModel.logHistorySync(mapping.title, dir, lim, text.length, totalParts)
+                        }
+                        viewModel.showMessage(res.summary)
+                        onDone(res.ok)
+                    }
+                },
+                onBatchSynced = { dir, lim, chars, parts ->
+                    viewModel.logHistorySync(mapping.title, dir, lim, chars, parts)
+                },
+                onClose = {
+                    syncSheetMapping = null
+                    syncSheetInitialText = ""
+                }
             )
         }
     }

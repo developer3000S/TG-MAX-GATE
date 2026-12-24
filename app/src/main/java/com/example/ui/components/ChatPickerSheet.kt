@@ -235,7 +235,7 @@ fun ChatPickerSheetContent(
                             if (platform == MessengerTarget.MAX) {
                                 "Откройте веб-сессию MAX Web и войдите в аккаунт — список групп и каналов считается автоматически и сохранится локально. Также можно ввести ID вручную ниже."
                             } else {
-                                "Откройте веб-сессию Telegram и войдите в аккаунт — список групп и каналов появится автоматически. Также можно задать токен бота в Настройках или ввести ID ниже."
+                                "Откройте веб-сессию Telegram и войдите в аккаунт — список групп и каналов появится автоматически. Также можно ввести ID вручную ниже."
                             }
                         } else {
                             "Сбросьте фильтр или измените поисковый запрос."
@@ -266,10 +266,7 @@ fun ChatPickerSheetContent(
                                     .height(48.dp)
                                     .testTag("chat_picker_retry_api_button")
                             ) {
-                                Text(
-                                    if (platform == MessengerTarget.MAX) "Обновить" else "Из Bot API",
-                                    maxLines = 1
-                                )
+                                Text("Обновить", maxLines = 1)
                             }
                         }
                     }
@@ -367,7 +364,6 @@ private fun ChatPickerRow(
     }
     val sourceTone = when (chat.source) {
         ChatSource.WEB_SESSION -> BadgeTone.SUCCESS
-        ChatSource.BOT_API -> BadgeTone.PRIMARY
         ChatSource.EXISTING_MAPPING -> BadgeTone.NEUTRAL
     }
 

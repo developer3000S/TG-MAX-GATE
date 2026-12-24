@@ -13,7 +13,6 @@ import com.example.data.local.DlqEntryEntity
 import com.example.data.local.EgressRuleEntity
 import com.example.data.local.FallbackPolicyEntity
 import com.example.data.local.GatewayDatabase
-import com.example.data.network.EndpointCheckResult
 import com.example.data.prefs.GatewaySettings
 import com.example.data.prefs.GatewaySettingsStore
 import com.example.domain.ChatSource
@@ -37,11 +36,7 @@ data class GatewayUiState(
     val fallbackPolicies: List<FallbackPolicyEntity> = emptyList(),
     val checklistItems: List<ChecklistItemEntity> = emptyList(),
     val settings: GatewaySettings = GatewaySettings(),
-    val tgCheckResult: EndpointCheckResult? = null,
-    val vpsCheckResult: EndpointCheckResult? = null,
     val egressTestOutcome: EgressTestOutcome? = null,
-    val isCheckingNetwork: Boolean = false,
-    val lastWatchdogTimestamp: Long? = null,
     val snackbarMessage: String? = null,
     val availableMaxChats: List<DiscoveredChat> = emptyList(),
     val availableTgChats: List<DiscoveredChat> = emptyList(),
@@ -60,8 +55,6 @@ data class GatewayUiState(
     val checklistDoneCount: Int get() = checklistItems.count { it.isChecked }
     val checklistProgress: Float
         get() = if (checklistItems.isEmpty()) 0f else checklistDoneCount.toFloat() / checklistItems.size
-    val isConfigured: Boolean
-        get() = settings.tgBotToken.isNotBlank() || settings.vpsBaseUrl.isNotBlank()
 }
 
 private data class DataBundle(
@@ -78,11 +71,7 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         settingsStore = GatewaySettingsStore(application)
     )
 
-    private val _tgCheck = MutableStateFlow<EndpointCheckResult?>(null)
-    private val _vpsCheck = MutableStateFlow<EndpointCheckResult?>(null)
     private val _egressTest = MutableStateFlow<EgressTestOutcome?>(null)
-    private val _isChecking = MutableStateFlow(false)
-    private val _lastWatchdog = MutableStateFlow<Long?>(null)
     private val _snackbar = MutableStateFlow<String?>(null)
 
     private val _isDiscoveringMax = MutableStateFlow(false)
@@ -106,21 +95,17 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
 
     private val metaBundle = combine(
         repository.checklistItems,
-        repository.settings,
-        _tgCheck,
-        _vpsCheck
-    ) { checklist, settings, tgRes, vpsRes ->
-        MetaBundle(checklist, settings, tgRes, vpsRes)
+        repository.settings
+    ) { checklist, settings ->
+        checklist to settings
     }
 
     private val transientBundle = combine(
         _egressTest,
-        _isChecking,
-        _lastWatchdog,
         _snackbar,
         repository.discoveredChats
-    ) { egressTest, checking, watchdogTs, snackbar, persistedChats ->
-        TransientBundle(egressTest, checking, watchdogTs, snackbar, persistedChats)
+    ) { egressTest, snackbar, persistedChats ->
+        Triple(egressTest, snackbar, persistedChats)
     }
 
     private val maxDiscoveryBundle = combine(
@@ -148,14 +133,16 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         maxDiscoveryBundle,
         tgDiscoveryBundle
     ) { data, meta, trans, maxDisc, tgDisc ->
+        val (checklist, settings) = meta
+        val (egressTest, snackbar, persistedChats) = trans
         val mergedMax = mergeAvailableChats(
             platform = MessengerTarget.MAX,
-            persistedChats = trans.persistedChats.filter { it.platform == MessengerTarget.MAX },
+            persistedChats = persistedChats.filter { it.platform == MessengerTarget.MAX },
             mappings = data.mappings
         )
         val mergedTg = mergeAvailableChats(
             platform = MessengerTarget.TELEGRAM,
-            persistedChats = trans.persistedChats.filter { it.platform == MessengerTarget.TELEGRAM },
+            persistedChats = persistedChats.filter { it.platform == MessengerTarget.TELEGRAM },
             mappings = data.mappings
         )
         GatewayUiState(
@@ -164,14 +151,10 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
             auditLogs = data.audit,
             egressRules = data.egress,
             fallbackPolicies = data.fallback,
-            checklistItems = meta.checklist,
-            settings = meta.settings,
-            tgCheckResult = meta.tgRes,
-            vpsCheckResult = meta.vpsRes,
-            egressTestOutcome = trans.egressTest,
-            isCheckingNetwork = trans.checking,
-            lastWatchdogTimestamp = trans.watchdogTs,
-            snackbarMessage = trans.snackbar,
+            checklistItems = checklist,
+            settings = settings,
+            egressTestOutcome = egressTest,
+            snackbarMessage = snackbar,
             availableMaxChats = mergedMax,
             availableTgChats = mergedTg,
             isDiscoveringMax = maxDisc.isLoading,
@@ -180,28 +163,13 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
             maxDiscoveryError = maxDisc.errorNote,
             tgDiscoveryStatus = tgDisc.statusNote,
             tgDiscoveryError = tgDisc.errorNote,
-            maxSessionLoggedIn = meta.settings.maxWebLoggedIn || maxDisc.loggedIn || mergedMax.any { it.source == ChatSource.WEB_SESSION },
-            tgSessionLoggedIn = meta.settings.tgWebLoggedIn || tgDisc.loggedIn || mergedTg.any { it.source == ChatSource.WEB_SESSION }
+            maxSessionLoggedIn = settings.maxWebLoggedIn || maxDisc.loggedIn || mergedMax.any { it.source == ChatSource.WEB_SESSION },
+            tgSessionLoggedIn = settings.tgWebLoggedIn || tgDisc.loggedIn || mergedTg.any { it.source == ChatSource.WEB_SESSION }
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = GatewayUiState()
-    )
-
-    private data class MetaBundle(
-        val checklist: List<ChecklistItemEntity>,
-        val settings: GatewaySettings,
-        val tgRes: EndpointCheckResult?,
-        val vpsRes: EndpointCheckResult?
-    )
-
-    private data class TransientBundle(
-        val egressTest: EgressTestOutcome?,
-        val checking: Boolean,
-        val watchdogTs: Long?,
-        val snackbar: String?,
-        val persistedChats: List<DiscoveredChat>
     )
 
     private data class PlatformDiscoveryState(
@@ -231,15 +199,9 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     fun onSessionAuthDetected(target: MessengerTarget, loggedIn: Boolean) {
         val currentFlag = if (target == MessengerTarget.MAX) _maxLoggedIn.value else _tgLoggedIn.value
         val persistedFlag = if (target == MessengerTarget.MAX) uiState.value.settings.maxWebLoggedIn else uiState.value.settings.tgWebLoggedIn
-        if (target == MessengerTarget.MAX) {
-            _maxLoggedIn.value = loggedIn
-        } else {
-            _tgLoggedIn.value = loggedIn
-        }
+        if (target == MessengerTarget.MAX) _maxLoggedIn.value = loggedIn else _tgLoggedIn.value = loggedIn
         if (loggedIn != persistedFlag || loggedIn != currentFlag) {
-            viewModelScope.launch {
-                repository.setSessionLoggedIn(target, loggedIn)
-            }
+            viewModelScope.launch { repository.setSessionLoggedIn(target, loggedIn) }
         }
     }
 
@@ -252,12 +214,44 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun clearSnackbar() {
-        _snackbar.value = null
+    fun clearSnackbar() { _snackbar.value = null }
+    fun showMessage(msg: String) { _snackbar.value = msg }
+
+    fun toggleAutoRelay() {
+        val next = !uiState.value.settings.autoRelayEnabled
+        viewModelScope.launch {
+            repository.setAutoRelayEnabled(next)
+            _snackbar.value = if (next) "Автомост MAX ↔ TG включён" else "Автомост поставлен на паузу"
+        }
     }
 
-    fun showMessage(msg: String) {
-        _snackbar.value = msg
+    fun toggleKeepScreenOn() {
+        val next = !uiState.value.settings.keepScreenOn
+        viewModelScope.launch {
+            repository.setKeepScreenOn(next)
+        }
+    }
+
+    fun logAutoRelay(
+        mappingTitle: String,
+        direction: String,
+        charCount: Int,
+        ok: Boolean,
+        detail: String,
+        sourceChatId: String,
+        sourceMessageId: String
+    ) {
+        viewModelScope.launch {
+            repository.logAutoRelayEvent(
+                mappingTitle = mappingTitle,
+                direction = direction,
+                charCount = charCount,
+                ok = ok,
+                detail = detail,
+                sourceChatId = sourceChatId,
+                sourceMessageId = sourceMessageId
+            )
+        }
     }
 
     fun saveMapping(mapping: ChatMappingEntity) {
@@ -307,7 +301,7 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
             _snackbar.value = if (entry.direction == "MAX_TO_TG") {
                 "Помечено для повторной пересылки из MAX Web"
             } else {
-                "TG-источник: повторное скачивание невозможно"
+                "TG-источник: ожидается повторное сообщение"
             }
         }
     }
@@ -341,9 +335,7 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleEgressRule(rule: EgressRuleEntity) {
-        viewModelScope.launch {
-            repository.toggleEgressRule(rule)
-        }
+        viewModelScope.launch { repository.toggleEgressRule(rule) }
     }
 
     fun deleteEgressRule(rule: EgressRuleEntity) {
@@ -355,42 +347,21 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
 
     fun testEgressHost(host: String) {
         if (host.isBlank()) return
-        viewModelScope.launch {
-            _egressTest.value = repository.testHostAgainstEgress(host)
-        }
+        viewModelScope.launch { _egressTest.value = repository.testHostAgainstEgress(host) }
     }
 
     fun cycleFallbackPolicy(policy: FallbackPolicyEntity) {
-        viewModelScope.launch {
-            repository.cycleFallbackPolicy(policy)
-        }
+        viewModelScope.launch { repository.cycleFallbackPolicy(policy) }
     }
 
     fun toggleChecklistItem(item: ChecklistItemEntity) {
-        viewModelScope.launch {
-            repository.toggleChecklistItem(item)
-        }
+        viewModelScope.launch { repository.toggleChecklistItem(item) }
     }
 
     fun saveSettings(settings: GatewaySettings) {
         viewModelScope.launch {
             repository.saveSettings(settings)
-            _snackbar.value = "Настройки сохранены локально"
-        }
-    }
-
-    fun runWatchdogChecks() {
-        val settings = uiState.value.settings
-        viewModelScope.launch {
-            _isChecking.value = true
-            _lastWatchdog.value = System.currentTimeMillis()
-            val tgRes = repository.checkTelegramWebhook(settings)
-            _tgCheck.value = tgRes
-            if (settings.vpsBaseUrl.isNotBlank()) {
-                _vpsCheck.value = repository.checkVpsHealth(settings)
-            }
-            _isChecking.value = false
-            _snackbar.value = "Проверка Watchdog завершена"
+            _snackbar.value = "Настройки автодублирования сохранены"
         }
     }
 
@@ -411,15 +382,13 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         refreshSessionLoginStatus()
         if (discovered.isNotEmpty()) {
             onSessionAuthDetected(target, true)
-            viewModelScope.launch {
-                repository.saveDiscoveredChats(discovered)
-            }
+            viewModelScope.launch { repository.saveDiscoveredChats(discovered) }
         }
         if (isManual) {
             _snackbar.value = if (discovered.isNotEmpty()) {
                 "Сохранено чатов ${target.title}: ${discovered.size} (без текстов сообщений)"
             } else if (target == MessengerTarget.MAX) {
-                "Откройте нужный чат прямо в MAX Web — его ID и название сохранятся автоматически из адреса и заголовка (или введите ID вручную в «Связках»)."
+                "Откройте нужный чат прямо в MAX Web — его ID и название сохранятся автоматически."
             } else {
                 "Чаты ${target.title} пока не обнаружены. Откройте список чатов и прокрутите его вниз."
             }
@@ -430,24 +399,22 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         val count = uiState.value.availableMaxChats.size
         _maxDiscoveryError.value = null
         _maxDiscoveryStatus.value = if (count > 0) {
-            "Список MAX загружен из веб-сессии и сохранённых связок ($count)."
+            "Список MAX загружен из веб-сессии и связок ($count)."
         } else {
-            "Откройте MAX Web во вкладке «Сессии», войдите в аккаунт и при необходимости нажмите «⋮ → Считать чаты в связки»."
+            "Откройте MAX Web во вкладке «Сессии», войдите в аккаунт и нажмите «⋮ → Считать чаты в связки»."
         }
         _isDiscoveringMax.value = false
     }
 
     fun refreshAvailableTgChats() {
-        val settings = uiState.value.settings
-        if (_isDiscoveringTg.value) return
-        viewModelScope.launch {
-            _isDiscoveringTg.value = true
-            _tgDiscoveryError.value = null
-            val res = repository.discoverTelegramChats(settings)
-            _tgDiscoveryStatus.value = res.statusNote.ifBlank { null }
-            _tgDiscoveryError.value = res.errorNote
-            _isDiscoveringTg.value = false
+        val count = uiState.value.availableTgChats.size
+        _tgDiscoveryError.value = null
+        _tgDiscoveryStatus.value = if (count > 0) {
+            "Список Telegram загружен из веб-сессии и связок ($count)."
+        } else {
+            "Откройте Telegram Web во вкладке «Сессии», войдите в аккаунт и нажмите «⋮ → Считать чаты в связки»."
         }
+        _isDiscoveringTg.value = false
     }
 
     private fun mergeAvailableChats(
@@ -472,10 +439,22 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         return map.values.toList()
     }
 
+    fun logHistorySync(
+        mappingTitle: String,
+        direction: String,
+        limit: Int,
+        charCount: Int,
+        parts: Int
+    ) {
+        viewModelScope.launch {
+            repository.logHistorySyncEvent(mappingTitle, direction, limit, charCount, parts)
+        }
+    }
+
     fun buildAuditExportText(): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
         val sb = StringBuilder()
-        sb.appendLine("TG-MAX Шлюз — Экспорт журнала аудита (Ревизия 3.0)")
+        sb.appendLine("TG-MAX Автомост — Экспорт журнала аудита")
         sb.appendLine("Дата: ${fmt.format(Date())}")
         sb.appendLine("Примечание: тела сообщений в журнале отсутствуют.")
         sb.appendLine("---")

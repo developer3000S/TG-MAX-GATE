@@ -89,7 +89,7 @@ data class DiscoveredChatEntity(
     val chatId: String,
     val title: String,
     val chatType: String,              // "GROUP", "CHANNEL", "BOT_DIALOG"
-    val source: String,                // "WEB_SESSION", "BOT_API"
+    val source: String,                // "WEB_SESSION", "EXISTING_MAPPING"
     val detail: String = "",
     val updatedAt: Long = System.currentTimeMillis()
 )

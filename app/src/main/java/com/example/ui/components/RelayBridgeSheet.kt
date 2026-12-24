@@ -17,12 +17,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -51,18 +53,28 @@ import com.example.domain.RelayHelper
 fun RelayBridgeSheet(
     initialText: String,
     mappings: List<ChatMappingEntity> = emptyList(),
+    initialMappingId: Long? = null,
+    isSendingDirect: Boolean = false,
+    directSendStatus: String? = null,
+    onSendDirect: ((target: MessengerTarget, chatId: String, text: String, mappingTitle: String, direction: String) -> Unit)? = null,
     onRelaySent: (direction: String, charCount: Int, parts: Int) -> Unit,
     onOpenTargetWeb: (target: MessengerTarget, chatId: String?) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     val activeMappings = remember(mappings) { mappings.filter { it.direction != "DISABLED" } }
-    var selectedMappingId by remember { mutableStateOf<Long?>(null) }
+    var selectedMappingId by remember(initialMappingId) { mutableStateOf(initialMappingId) }
     val selectedMapping = remember(activeMappings, selectedMappingId) {
         activeMappings.firstOrNull { it.id == selectedMappingId }
     }
 
-    var direction by remember { mutableStateOf("TG_TO_MAX") }
+    val initialDir = remember(initialMappingId, activeMappings) {
+        when (activeMappings.firstOrNull { it.id == initialMappingId }?.direction) {
+            "MAX_TO_TG" -> "MAX_TO_TG"
+            else -> "TG_TO_MAX"
+        }
+    }
+    var direction by remember(initialMappingId) { mutableStateOf(initialDir) }
     var text by remember(initialText) { mutableStateOf(initialText) }
 
     val target = if (direction == "TG_TO_MAX") MessengerTarget.MAX else MessengerTarget.TELEGRAM
@@ -99,7 +111,7 @@ fun RelayBridgeSheet(
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            text = "Выберите связку чатов для быстрого перехода в нужную группу или канал. Текст не сохраняется в базе.",
+            text = "Отправляйте напрямую через встроенный веб-мост MAX Web ↔ Telegram Web. Текст не сохраняется в базе.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -248,8 +260,44 @@ fun RelayBridgeSheet(
             )
         }
 
-        // Primary quick action: copy prepared text and jump straight into target web chat
-        Button(
+        if (targetChatId != null && text.isNotBlank() && onSendDirect != null) {
+            Button(
+                onClick = {
+                    onSendDirect(target, targetChatId, text, selectedMapping?.title.orEmpty(), direction)
+                },
+                enabled = !isSendingDirect,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("relay_send_direct_button")
+            ) {
+                if (isSendingDirect) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isSendingDirect) "Отправка через веб-мост…" else "Отправить напрямую в ${target.title} Web",
+                    maxLines = 1
+                )
+            }
+        }
+
+        if (!directSendStatus.isNullOrBlank()) {
+            InfoBanner(
+                icon = Icons.Outlined.Sync,
+                title = "Результат веб-моста",
+                body = directSendStatus,
+                tone = BadgeTone.INFO
+            )
+        }
+
+        FilledTonalButton(
             onClick = {
                 val prepared = splitResult.parts.firstOrNull() ?: text
                 if (prepared.isNotBlank()) {
@@ -279,7 +327,7 @@ fun RelayBridgeSheet(
         }
 
         if (splitResult.parts.size == 1 && text.isNotBlank()) {
-            FilledTonalButton(
+            OutlinedButton(
                 onClick = {
                     val sent = RelayHelper.shareTextToTarget(context, splitResult.parts.first(), target)
                     if (sent) {

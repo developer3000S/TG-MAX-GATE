@@ -21,9 +21,9 @@ object SpecSeedData {
             ruleType = "ALLOW"
         ),
         EgressRuleEntity(
-            pattern = "api.telegram.org",
+            pattern = "ws-api.oneme.ru",
             port = "443/tcp",
-            purpose = "Официальный Telegram Bot API",
+            purpose = "WebSocket-канал официального клиента MAX Web",
             ruleType = "ALLOW"
         ),
         EgressRuleEntity(
@@ -73,7 +73,7 @@ object SpecSeedData {
         EgressRuleEntity(
             pattern = "fcm.googleapis.com",
             port = "any",
-            purpose = "FCM Push (шлюз использует только webhook)",
+            purpose = "FCM Push (приложение работает напрямую через WebView)",
             ruleType = "BLOCK"
         ),
         EgressRuleEntity(
@@ -109,7 +109,7 @@ object SpecSeedData {
         FallbackPolicyEntity(
             messageType = "Документ",
             tgToMaxRule = "Пересылка файла (крупные файлы → ссылка)",
-            maxToTgRule = "Cloud Bot API ≤ 50 МБ (локальный сервер до 2 ГБ)",
+            maxToTgRule = "Через веб-клиент или системное меню Поделиться",
             mode = "PROXY",
             isLossy = false
         ),
@@ -200,17 +200,15 @@ object SpecSeedData {
     )
 
     val checklistItems: List<ChecklistItemEntity> = listOf(
-        ChecklistItemEntity("web_1", "MAX", "Выполнен вход в официальную веб-сессию MAX Web (web.max.ru)", "Веб-вход"),
-        ChecklistItemEntity("web_2", "MAX", "Чаты и группы MAX считаны в локальную базу связок (без тел сообщений)", "Веб-вход"),
-        ChecklistItemEntity("sec_1", "SECURITY", "Webhook Telegram на HTTPS:443 (TLS 1.3), CA Минцифры установлен при необходимости", "Рев. 3.0 §3.4"),
-        ChecklistItemEntity("sec_2", "SECURITY", "Лимит исходящих ≤ 20 rps, Redis maxmemory-policy noeviction", "Рев. 2.0 §7.2"),
-        ChecklistItemEntity("sec_3", "SECURITY", "VPS: LUKS, firewall (443 + WireGuard), non-root read_only контейнеры", "Рев. 2.0 §6.1"),
-        ChecklistItemEntity("sec_4", "SECURITY", "Админ-панель слушает только WireGuard (10.8.0.0/24), пароль + TOTP", "Рев. 2.0 §8"),
-        ChecklistItemEntity("sec_5", "SECURITY", "В репозитории нет спекулятивных endpoint'ов (POST /api/, mtproto://, max.ru/ws)", "Рев. 3.0 §6.3"),
-        ChecklistItemEntity("egr_1", "EGRESS", "Deny-by-default egress-фильтр активен на всех контейнерах", "Рев. 3.0 §3.3"),
+        ChecklistItemEntity("web_1", "MAX", "Выполнен вход в официальную веб-сессию MAX Web (web.max.ru)", "Автомост"),
+        ChecklistItemEntity("web_2", "MAX", "Чаты и группы MAX считаны в локальную базу связок (без тел сообщений)", "Автомост"),
+        ChecklistItemEntity("web_3", "MAX", "Выполнен вход в официальную веб-сессию Telegram Web (web.telegram.org/a/)", "Автомост"),
+        ChecklistItemEntity("sec_2", "SECURITY", "Лимит исходящих ≤ 20 rps для защиты от флуд-блокировок", "Локально"),
+        ChecklistItemEntity("sec_5", "SECURITY", "Нет внешних VPS-серверов, Telegram Bot Token и MAX Bot API", "Локально"),
+        ChecklistItemEntity("sec_6", "SECURITY", "Защита от эхо-петли (cid + SHA-256 префикс, TTL 90 с) активна", "Автомост"),
+        ChecklistItemEntity("egr_1", "EGRESS", "Deny-by-default egress-фильтр активен для всех доменов", "Рев. 3.0 §3.3"),
         ChecklistItemEntity("egr_2", "EGRESS", "Домены телеметрии (vk-analytics, rustore, apptracer, fcm) заблокированы", "Рев. 3.0 §6.2"),
-        ChecklistItemEntity("prv_1", "PRIVACY", "Тела сообщений не персистентны; purge-job (5 мин) и tmpfs проверены", "Рев. 2.0 §5.3"),
-        ChecklistItemEntity("prv_2", "PRIVACY", "Шифрованные бэкапы маппингов (age/restic) вынесены за пределы VPS", "Рев. 2.0 §5.1"),
-        ChecklistItemEntity("prv_3", "PRIVACY", "Правовая оценка трансграничной передачи ПДн (ст. 12 152-ФЗ) выполнена", "Рев. 2.0 §6.3")
+        ChecklistItemEntity("prv_1", "PRIVACY", "Тела сообщений не пишутся в базу — только хэш и длина в аудите", "Zero-History"),
+        ChecklistItemEntity("prv_3", "PRIVACY", "Режим «Не выключать экран» включён при длительном дежурстве моста", "Настройки")
     )
 }

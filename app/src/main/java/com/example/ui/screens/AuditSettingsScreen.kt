@@ -70,7 +70,6 @@ fun AuditSettingsScreen(
     settings: GatewaySettings,
     initialTab: Int,
     onSaveSettings: (GatewaySettings) -> Unit,
-    onRunWatchdog: () -> Unit,
     onRunPurge: () -> Unit,
     onTestHost: (String) -> Unit,
     onAddRule: (String, String, String, String) -> Unit,
@@ -111,7 +110,6 @@ fun AuditSettingsScreen(
             0 -> SettingsTab(
                 settings = settings,
                 onSave = onSaveSettings,
-                onTestConnection = onRunWatchdog,
                 onRunPurge = onRunPurge
             )
             1 -> SecurityScreen(
@@ -230,14 +228,11 @@ private fun AuditLogTab(
 private fun SettingsTab(
     settings: GatewaySettings,
     onSave: (GatewaySettings) -> Unit,
-    onTestConnection: () -> Unit,
     onRunPurge: () -> Unit
 ) {
-    var mode by remember { mutableStateOf(settings.connectionMode) }
-    var vpsUrl by remember { mutableStateOf(settings.vpsBaseUrl) }
-    var vpsToken by remember { mutableStateOf(settings.vpsAdminToken) }
-    var tgToken by remember { mutableStateOf(settings.tgBotToken) }
-    var tgWebhookSecret by remember { mutableStateOf(settings.tgWebhookSecret) }
+    var autoRelay by remember { mutableStateOf(settings.autoRelayEnabled) }
+    var keepScreenOn by remember { mutableStateOf(settings.keepScreenOn) }
+    var intervalSec by remember { mutableIntStateOf(settings.relayIntervalSec) }
     var rps by remember { mutableFloatStateOf(settings.maxRpsLimit.toFloat()) }
     var tmpfsGb by remember { mutableFloatStateOf((settings.tmpfsQuotaMb / 1024f).coerceIn(1f, 4f)) }
     var ttlDays by remember { mutableFloatStateOf(settings.metadataTtlDays.toFloat()) }
@@ -245,11 +240,9 @@ private fun SettingsTab(
     var egressDeny by remember { mutableStateOf(settings.egressDenyByDefault) }
 
     LaunchedEffect(settings) {
-        mode = settings.connectionMode
-        vpsUrl = settings.vpsBaseUrl
-        vpsToken = settings.vpsAdminToken
-        tgToken = settings.tgBotToken
-        tgWebhookSecret = settings.tgWebhookSecret
+        autoRelay = settings.autoRelayEnabled
+        keepScreenOn = settings.keepScreenOn
+        intervalSec = settings.relayIntervalSec
         rps = settings.maxRpsLimit.toFloat()
         tmpfsGb = (settings.tmpfsQuotaMb / 1024f).coerceIn(1f, 4f)
         ttlDays = settings.metadataTtlDays.toFloat()
@@ -267,104 +260,78 @@ private fun SettingsTab(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            Icons.Outlined.VpnLock,
+                            Icons.Outlined.VerifiedUser,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Режим подключения", style = MaterialTheme.typography.titleSmall)
+                        Text("Автодублирование на телефоне", style = MaterialTheme.typography.titleSmall)
                     }
-                    androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            FilterChip(
-                                selected = mode == "USER_WEB",
-                                onClick = { mode = "USER_WEB" },
-                                label = { Text("Веб-вход (без бота)") },
-                                modifier = Modifier.height(48.dp)
-                            )
-                        }
-                        item {
-                            FilterChip(
-                                selected = mode == "BOT_DIRECT",
-                                onClick = { mode = "BOT_DIRECT" },
-                                label = { Text("Bot API") },
-                                modifier = Modifier.height(48.dp)
-                            )
-                        }
-                        item {
-                            FilterChip(
-                                selected = mode == "VPS_ADMIN",
-                                onClick = { mode = "VPS_ADMIN" },
-                                label = { Text("VPS WireGuard") },
-                                modifier = Modifier.height(48.dp)
-                            )
-                        }
-                    }
-                    if (mode == "USER_WEB") {
-                        InfoBanner(
-                            icon = Icons.Outlined.VerifiedUser,
-                            title = "Активен режим обычной авторизации",
-                            body = "Вход в MAX (web.max.ru) и Telegram (web.telegram.org) выполняется по номеру телефона или QR-коду во вкладке «Сессии». Токен Telegram Bot API ниже не обязателен.",
-                            tone = BadgeTone.SUCCESS
-                        )
-                    }
-                    if (mode == "VPS_ADMIN") {
-                        OutlinedTextField(
-                            value = vpsUrl,
-                            onValueChange = { vpsUrl = it },
-                            label = { Text("Адрес админки VPS") },
-                            placeholder = { Text("https://10.8.0.1:8081") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = vpsToken,
-                            onValueChange = { vpsToken = it },
-                            label = { Text("Admin Bearer / JWT токен") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-        }
 
-        item {
-            GlassCard {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Outlined.Key,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (mode == "USER_WEB") "Telegram Bot API (опционально)" else "Учётные данные Telegram Bot API",
-                            style = MaterialTheme.typography.titleSmall
+                    InfoBanner(
+                        icon = Icons.Outlined.VerifiedUser,
+                        title = "Без VPS и Telegram Bot Token",
+                        body = "Мост работает полностью внутри телефона между встроенными MAX Web (WebSocket opcode 128/64) и Telegram Web A, пока приложение открыто на экране.",
+                        tone = BadgeTone.SUCCESS
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Автоматический мост MAX ↔ TG", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Держит обе веб-сессии живыми при переключении вкладок",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoRelay,
+                            onCheckedChange = { autoRelay = it },
+                            modifier = Modifier.testTag("settings_auto_relay_switch")
                         )
                     }
-                    OutlinedTextField(
-                        value = tgToken,
-                        onValueChange = { tgToken = it },
-                        label = { Text("Telegram Bot Token (@BotFather)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_tg_token_input")
-                    )
-                    OutlinedTextField(
-                        value = tgWebhookSecret,
-                        onValueChange = { tgWebhookSecret = it },
-                        label = { Text("X-Telegram-Bot-Api-Secret-Token") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Не выключать экран", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Оставляет дисплей активным при работе моста",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = keepScreenOn,
+                            onCheckedChange = { keepScreenOn = it },
+                            modifier = Modifier.testTag("settings_keep_screen_switch")
+                        )
+                    }
+
+                    Text("Интервал проверки очереди: $intervalSec сек.", style = MaterialTheme.typography.bodySmall)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(2, 3, 5, 10).forEach { sec ->
+                            FilterChip(
+                                selected = intervalSec == sec,
+                                onClick = { intervalSec = sec },
+                                label = { Text("${sec}с") },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -386,7 +353,7 @@ private fun SettingsTab(
                     Text("Лимит исходящих сообщений: ${rps.toInt()} rps (потолок 30)", style = MaterialTheme.typography.bodySmall)
                     Slider(value = rps, onValueChange = { rps = it }, valueRange = 5f..30f, steps = 24)
 
-                    Text("Квота tmpfs для медиа: ${tmpfsGb.toInt()} ГБ", style = MaterialTheme.typography.bodySmall)
+                    Text("Квота памяти для медиа: ${tmpfsGb.toInt()} ГБ", style = MaterialTheme.typography.bodySmall)
                     Slider(value = tmpfsGb, onValueChange = { tmpfsGb = it }, valueRange = 1f..4f, steps = 2)
 
                     Text("TTL метаданных: ${ttlDays.toInt()} дн.", style = MaterialTheme.typography.bodySmall)
@@ -412,60 +379,29 @@ private fun SettingsTab(
         }
 
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = {
-                        onSave(
-                            settings.copy(
-                                connectionMode = mode,
-                                vpsBaseUrl = vpsUrl.trim(),
-                                vpsAdminToken = vpsToken.trim(),
-                                tgBotToken = tgToken.trim(),
-                                tgWebhookSecret = tgWebhookSecret.trim(),
-                                maxRpsLimit = rps.toInt(),
-                                tmpfsQuotaMb = tmpfsGb.toInt() * 1024,
-                                metadataTtlDays = ttlDays.toInt(),
-                                maxRetryAttempts = maxRetries.toInt(),
-                                egressDenyByDefault = egressDeny
-                            )
+            Button(
+                onClick = {
+                    onSave(
+                        settings.copy(
+                            autoRelayEnabled = autoRelay,
+                            keepScreenOn = keepScreenOn,
+                            relayIntervalSec = intervalSec,
+                            maxRpsLimit = rps.toInt(),
+                            tmpfsQuotaMb = tmpfsGb.toInt() * 1024,
+                            metadataTtlDays = ttlDays.toInt(),
+                            maxRetryAttempts = maxRetries.toInt(),
+                            egressDenyByDefault = egressDeny
                         )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("save_settings_button")
-                ) {
-                    Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Сохранить")
-                }
-                OutlinedButton(
-                    onClick = {
-                        onSave(
-                            settings.copy(
-                                connectionMode = mode,
-                                vpsBaseUrl = vpsUrl.trim(),
-                                vpsAdminToken = vpsToken.trim(),
-                                tgBotToken = tgToken.trim(),
-                                tgWebhookSecret = tgWebhookSecret.trim(),
-                                maxRpsLimit = rps.toInt(),
-                                tmpfsQuotaMb = tmpfsGb.toInt() * 1024,
-                                metadataTtlDays = ttlDays.toInt(),
-                                maxRetryAttempts = maxRetries.toInt(),
-                                egressDenyByDefault = egressDeny
-                            )
-                        )
-                        onTestConnection()
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("test_connection_button")
-                ) {
-                    Icon(Icons.Outlined.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Проверить")
-                }
+                    )
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("save_settings_button")
+            ) {
+                Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Сохранить параметры моста")
             }
         }
 

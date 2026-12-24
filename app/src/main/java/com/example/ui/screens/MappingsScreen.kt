@@ -26,8 +26,12 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ForwardToInbox
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
@@ -89,6 +93,11 @@ fun MappingsScreen(
     onSaveMapping: (ChatMappingEntity) -> Unit,
     onToggleEnabled: (ChatMappingEntity) -> Unit,
     onDeleteMapping: (ChatMappingEntity) -> Unit,
+    onSyncMapping: (ChatMappingEntity) -> Unit = {},
+    onRelayMapping: (ChatMappingEntity) -> Unit = {},
+    autoRelayEnabled: Boolean = true,
+    maxWsConnected: Boolean = false,
+    onToggleAutoRelay: () -> Unit = {},
     openEditorSignal: Int,
     modifier: Modifier = Modifier
 ) {
@@ -149,6 +158,39 @@ fun MappingsScreen(
                     )
                 }
             }
+
+            val (bannerTitle, bannerBody, bannerTone) = when {
+                autoRelayEnabled && maxWsConnected -> Triple(
+                    "Автомост активен (MAX WS подключён)",
+                    "Новые сообщения автоматически дублируются между MAX Web и Telegram Web прямо на телефоне, пока приложение открыто.",
+                    BadgeTone.SUCCESS
+                )
+                autoRelayEnabled -> Triple(
+                    "Автомост включён — ожидает веб-сессии",
+                    "Войдите в MAX Web и Telegram Web во вкладке «Сессии», чтобы сообщения начали дублироваться автоматически.",
+                    BadgeTone.INFO
+                )
+                else -> Triple(
+                    "Автомост на паузе",
+                    "Автоматическое дублирование остановлено. Включите его ниже или используйте ручную пересылку и историю.",
+                    BadgeTone.WARNING
+                )
+            }
+            InfoBanner(
+                icon = Icons.Outlined.Info,
+                title = bannerTitle,
+                body = bannerBody,
+                tone = bannerTone
+            )
+            OutlinedButton(
+                onClick = onToggleAutoRelay,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("mappings_toggle_auto_relay_button")
+            ) {
+                Text(if (autoRelayEnabled) "Поставить автомост на паузу" else "Включить автомост MAX ↔ TG")
+            }
         }
 
         if (filtered.isEmpty()) {
@@ -169,6 +211,8 @@ fun MappingsScreen(
                     MappingCard(
                         mapping = mapping,
                         onToggle = { onToggleEnabled(mapping) },
+                        onRelay = { onRelayMapping(mapping) },
+                        onSync = { onSyncMapping(mapping) },
                         onEdit = {
                             editingMapping = mapping
                             showSheet = true
@@ -279,6 +323,8 @@ private fun EmptyMappingsView(
 private fun MappingCard(
     mapping: ChatMappingEntity,
     onToggle: () -> Unit,
+    onRelay: () -> Unit,
+    onSync: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -384,7 +430,29 @@ private fun MappingCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onRelay,
+                        modifier = Modifier.testTag("mapping_relay_${mapping.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ForwardToInbox,
+                            contentDescription = "Переслать сообщение по связке",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onSync,
+                        modifier = Modifier.testTag("mapping_sync_${mapping.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = "Синхронизировать старые сообщения",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     IconButton(onClick = onEdit) {
                         Icon(
                             imageVector = Icons.Outlined.Edit,
@@ -500,7 +568,7 @@ private fun MappingEditorSheet(
         ?: if (availableTgChats.isNotEmpty()) {
             "Доступно чатов Telegram: ${availableTgChats.size} — нажмите для выбора"
         } else {
-            "Нажмите, чтобы выбрать из Telegram Web, Bot API или ввести вручную"
+            "Нажмите, чтобы выбрать из Telegram Web или ввести вручную"
         }
 
     Column(
