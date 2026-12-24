@@ -67,33 +67,39 @@ class WebBridgeLogicTest {
         assertTrue(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 1_000L))
         assertTrue(WebBridgeLogic.isEcho(map, dir, "1234", text, t0 + 1_000L))
         assertTrue(WebBridgeLogic.isEcho(map, dir, "https://web.max.ru/-1001234", text, t0 + 1_000L))
-        // Duplicate detected near boundary (89 seconds)
-        assertTrue(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 89_000L))
-        // Not an echo after 91 seconds (TTL 90s expired)
-        assertFalse(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 91_000L))
+        // Duplicate detected near boundary (179 seconds)
+        assertTrue(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 179_000L))
+        // Not an echo after 181 seconds (TTL 180s expired)
+        assertFalse(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 181_000L))
 
         // Different text is not an echo
         assertFalse(WebBridgeLogic.isEcho(map, dir, chatId, "Другой текст", t0 + 1_000L))
 
         // Prune removes expired entry
-        WebBridgeLogic.pruneAntiEcho(map, t0 + 95_000L)
+        WebBridgeLogic.pruneAntiEcho(map, t0 + 185_000L)
         assertFalse(map.containsKey(key))
     }
 
     @Test
-    fun `normalizeMessageText and antiEcho match across checkmarks and markdown`() {
+    fun `normalizeMessageText and antiEcho match across checkmarks markdown edited tags and collapsed newlines`() {
         assertEquals(
             "Тестовое сообщение",
             WebBridgeLogic.normalizeMessageText("Тестовое сообщение 15:10 ✓✓")
         )
         assertEquals(
             "Проверка",
-            WebBridgeLogic.normalizeMessageText("Проверка ✔")
+            WebBridgeLogic.normalizeMessageText("Проверка изменено 15:12 ✔")
+        )
+        assertEquals(
+            "Hello",
+            WebBridgeLogic.normalizeMessageText("Hello edited")
         )
 
         val map = mutableMapOf<String, Long>()
         val t0 = 200_000L
-        map[WebBridgeLogic.antiEchoKey("MAX_TO_TG", "-100555", "**Привет** __мир__")] = t0
+        val original = "**Привет**\n__мир__!"
+        map[WebBridgeLogic.antiEchoKey("MAX_TO_TG", "-100555", original)] = t0
+        map[WebBridgeLogic.antiEchoCompactKey("MAX_TO_TG", "-100555", original)] = t0
 
         // DOM-rendered plain text with timestamp and checkmarks must be recognized as echo
         assertTrue(
@@ -101,8 +107,18 @@ class WebBridgeLogicTest {
                 map,
                 "MAX_TO_TG",
                 "555",
-                "Привет мир 14:22 ✓✓",
+                "Привет мир! 14:22 ✓✓",
                 t0 + 2_000L
+            )
+        )
+        // Collapsed newline without space (e.g. from adjacent <div> blocks) must also be caught as echo
+        assertTrue(
+            WebBridgeLogic.isEcho(
+                map,
+                "MAX_TO_TG",
+                "555",
+                "Приветмир! 14:22 ✓",
+                t0 + 3_000L
             )
         )
         // Converted MAX underline syntax (++мир++) must also match

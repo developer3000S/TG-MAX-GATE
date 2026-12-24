@@ -11,13 +11,16 @@ import org.json.JSONTokener
  * deterministic and free of Android framework dependencies.
  */
 object WebBridgeLogic {
-    const val ANTI_ECHO_TTL_MS = 90_000L
-    const val MAX_ANTI_ECHO_ENTRIES = 160
+    const val ANTI_ECHO_TTL_MS = 180_000L
+    const val MAX_ANTI_ECHO_ENTRIES = 320
 
+    private val ZERO_WIDTH_REGEX = Regex("""[\u200B-\u200D\uFEFF\u00AD]""")
+    private val TRAILING_EDITED_REGEX = Regex("""\s*(?:изменено|edited|ред\.)\s*$""", RegexOption.IGNORE_CASE)
     private val TRAILING_TIME_REGEX = Regex("""\s*\d{1,2}:\d{2}(\s*[APap][Mm])?\s*$""")
     private val TRAILING_CHECKMARK_REGEX = Regex("""[\s✓✔☑]+$""")
     private val MARKDOWN_MARKER_REGEX = Regex("""(\*\*|__|~~|\+\+|`)""")
-    private val MULTI_WS_REGEX = Regex("""\s+""")
+    private val MULTI_WS_REGEX = Regex("""[\s\u00A0]+""")
+    private val COMPACT_STRIP_REGEX = Regex("""[\s\u00A0\p{Punct}│>]+""")
 
     fun normalizeChatId(raw: String?): String =
         raw.orEmpty().trim().removePrefix("#").lowercase()
@@ -56,14 +59,21 @@ object WebBridgeLogic {
     }
 
     /**
-     * Normalizes visible DOM message text by stripping trailing checkmarks, timestamps
-     * (such as Telegram Web A's inline "14:05") and collapsing whitespace.
+     * Normalizes visible DOM message text by stripping invisible chars, trailing checkmarks,
+     * timestamps, and "edited" markers while collapsing whitespace.
      */
     fun normalizeMessageText(raw: String?): String {
-        val collapsed = raw.orEmpty().replace(MULTI_WS_REGEX, " ").trim()
-        val noChecks = collapsed.replace(TRAILING_CHECKMARK_REGEX, "").trim()
-        val noTime = noChecks.replace(TRAILING_TIME_REGEX, "").trim()
-        return noTime.replace(TRAILING_CHECKMARK_REGEX, "").trim()
+        var s = raw.orEmpty()
+            .replace(ZERO_WIDTH_REGEX, "")
+            .replace(MULTI_WS_REGEX, " ")
+            .trim()
+        repeat(2) {
+            s = s.replace(TRAILING_CHECKMARK_REGEX, "").trim()
+            s = s.replace(TRAILING_EDITED_REGEX, "").trim()
+            s = s.replace(TRAILING_TIME_REGEX, "").trim()
+            s = s.replace(TRAILING_CHECKMARK_REGEX, "").trim()
+        }
+        return s
     }
 
     fun textHash(text: String): String {
@@ -71,6 +81,21 @@ object WebBridgeLogic {
             .replace(MARKDOWN_MARKER_REGEX, "")
             .replace(MULTI_WS_REGEX, " ")
             .trim()
+            .lowercase()
+            .take(240)
+        val digest = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray())
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Whitespace- and punctuation-insensitive hash so DOM extractions that collapse
+     * line breaks or strip formatting markers still match the sent payload.
+     */
+    fun compactTextHash(text: String): String {
+        val norm = normalizeMessageText(text)
+            .replace(MARKDOWN_MARKER_REGEX, "")
+            .replace(COMPACT_STRIP_REGEX, "")
+            .lowercase()
             .take(240)
         val digest = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray())
         return digest.take(8).joinToString("") { "%02x".format(it) }
@@ -83,6 +108,13 @@ object WebBridgeLogic {
         return "$direction:$keyId:${textHash(text)}"
     }
 
+    fun antiEchoCompactKey(direction: String, chatId: String, text: String): String {
+        val can = canonicalId(chatId)
+        val num = can.removePrefix("-100").removePrefix("-")
+        val keyId = if (num.isNotEmpty() && num.all { it.isDigit() }) num else can
+        return "$direction:$keyId:c:${compactTextHash(text)}"
+    }
+
     fun isEcho(
         antiEchoMap: Map<String, Long>,
         direction: String,
@@ -91,8 +123,11 @@ object WebBridgeLogic {
         nowMs: Long
     ): Boolean {
         val key = antiEchoKey(direction, chatId, text)
-        val ts = antiEchoMap[key] ?: return false
-        return (nowMs - ts) in 0..ANTI_ECHO_TTL_MS
+        val ts = antiEchoMap[key]
+        if (ts != null && (nowMs - ts) in 0..ANTI_ECHO_TTL_MS) return true
+        val cKey = antiEchoCompactKey(direction, chatId, text)
+        val cTs = antiEchoMap[cKey]
+        return cTs != null && (nowMs - cTs) in 0..ANTI_ECHO_TTL_MS
     }
 
     fun pruneAntiEcho(antiEchoMap: MutableMap<String, Long>, nowMs: Long) {
