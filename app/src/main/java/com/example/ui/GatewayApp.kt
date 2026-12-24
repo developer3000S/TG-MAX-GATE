@@ -15,13 +15,11 @@ import androidx.compose.material.icons.automirrored.filled.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -60,7 +58,6 @@ import com.example.ui.components.StatusPill
 import com.example.ui.screens.AuditSettingsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.MappingsScreen
-import com.example.ui.screens.SecurityScreen
 import com.example.ui.screens.SessionsScreen
 
 enum class GatewayTab(
@@ -73,8 +70,7 @@ enum class GatewayTab(
     DASHBOARD("TG-MAX Шлюз", "Обзор", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "nav_dashboard"),
     SESSIONS("Веб-сессии", "Сессии", Icons.Filled.Forum, Icons.Outlined.Forum, "nav_sessions"),
     MAPPINGS("Связки чатов", "Связки", Icons.AutoMirrored.Filled.AltRoute, Icons.AutoMirrored.Outlined.AltRoute, "nav_mappings"),
-    SECURITY("Безопасность", "Защита", Icons.Filled.Security, Icons.Outlined.Security, "nav_security"),
-    AUDIT("Аудит и опции", "Аудит", Icons.Filled.History, Icons.Outlined.History, "nav_audit")
+    SETTINGS("Настройки", "Настройки", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,7 +83,8 @@ fun GatewayApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var currentTab by remember { mutableStateOf(GatewayTab.DASHBOARD) }
     var activeWebTarget by remember { mutableStateOf(MessengerTarget.MAX) }
-    var auditInitialTab by remember { mutableIntStateOf(0) }
+    var pendingChatIdToOpen by remember { mutableStateOf<String?>(null) }
+    var settingsInitialTab by remember { mutableIntStateOf(0) }
     var mappingEditorSignal by remember { mutableIntStateOf(0) }
     var relaySheetOpen by remember { mutableStateOf(false) }
     var relayInitialText by remember { mutableStateOf("") }
@@ -172,7 +169,8 @@ fun GatewayApp(
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
-                                    if (tab == GatewayTab.AUDIT) auditInitialTab = 0
+                                    if (tab == GatewayTab.SETTINGS) settingsInitialTab = 0
+                                    if (tab == GatewayTab.DASHBOARD) viewModel.refreshSessionLoginStatus()
                                     currentTab = tab
                                 },
                                 modifier = Modifier.testTag(tab.tag),
@@ -205,7 +203,8 @@ fun GatewayApp(
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
-                                    if (tab == GatewayTab.AUDIT) auditInitialTab = 0
+                                    if (tab == GatewayTab.SETTINGS) settingsInitialTab = 0
+                                    if (tab == GatewayTab.DASHBOARD) viewModel.refreshSessionLoginStatus()
                                     currentTab = tab
                                 },
                                 modifier = Modifier.testTag(tab.tag),
@@ -238,52 +237,72 @@ fun GatewayApp(
                                 relaySheetOpen = true
                             },
                             onOpenSettings = {
-                                auditInitialTab = 2
-                                currentTab = GatewayTab.AUDIT
+                                settingsInitialTab = 0
+                                currentTab = GatewayTab.SETTINGS
                             },
                             onOpenMappings = { currentTab = GatewayTab.MAPPINGS },
-                            onOpenSecurity = { currentTab = GatewayTab.SECURITY },
+                            onOpenSecurity = {
+                                settingsInitialTab = 1
+                                currentTab = GatewayTab.SETTINGS
+                            },
                             onOpenDlq = {
-                                auditInitialTab = 1
-                                currentTab = GatewayTab.AUDIT
+                                settingsInitialTab = 3
+                                currentTab = GatewayTab.SETTINGS
                             }
                         )
                         GatewayTab.SESSIONS -> SessionsScreen(
                             activeTarget = activeWebTarget,
+                            availableMaxChats = state.availableMaxChats,
+                            availableTgChats = state.availableTgChats,
+                            pendingChatIdToOpen = pendingChatIdToOpen,
+                            onConsumePendingChatId = { pendingChatIdToOpen = null },
                             onSelectTarget = { activeWebTarget = it },
                             onOpenRelay = {
                                 relayInitialText = ""
                                 relaySheetOpen = true
                             },
-                            onLogSessionEvent = viewModel::logSessionEvent
+                            onLogSessionEvent = viewModel::logSessionEvent,
+                            onChatsDiscovered = viewModel::mergeWebSessionChats
                         )
                         GatewayTab.MAPPINGS -> MappingsScreen(
                             mappings = state.mappings,
+                            availableMaxChats = state.availableMaxChats,
+                            availableTgChats = state.availableTgChats,
+                            isDiscoveringMax = state.isDiscoveringMax,
+                            isDiscoveringTg = state.isDiscoveringTg,
+                            maxDiscoveryStatus = state.maxDiscoveryStatus,
+                            maxDiscoveryError = state.maxDiscoveryError,
+                            tgDiscoveryStatus = state.tgDiscoveryStatus,
+                            tgDiscoveryError = state.tgDiscoveryError,
+                            onRefreshMaxChats = viewModel::refreshAvailableMaxChats,
+                            onRefreshTgChats = viewModel::refreshAvailableTgChats,
+                            onOpenWebSession = { target ->
+                                activeWebTarget = target
+                                currentTab = GatewayTab.SESSIONS
+                            },
                             onSaveMapping = viewModel::saveMapping,
                             onToggleEnabled = viewModel::toggleMappingEnabled,
                             onDeleteMapping = viewModel::deleteMapping,
                             openEditorSignal = mappingEditorSignal
                         )
-                        GatewayTab.SECURITY -> SecurityScreen(
+                        GatewayTab.SETTINGS -> AuditSettingsScreen(
+                            auditLogs = state.auditLogs,
+                            dlqEntries = state.dlqEntries,
                             egressRules = state.egressRules,
                             egressTestOutcome = state.egressTestOutcome,
                             fallbackPolicies = state.fallbackPolicies,
                             checklistItems = state.checklistItems,
+                            settings = state.settings,
+                            initialTab = settingsInitialTab,
+                            onSaveSettings = viewModel::saveSettings,
+                            onRunWatchdog = viewModel::runWatchdogChecks,
+                            onRunPurge = viewModel::runPurgeJob,
                             onTestHost = viewModel::testEgressHost,
                             onAddRule = viewModel::addEgressRule,
                             onToggleRule = viewModel::toggleEgressRule,
                             onDeleteRule = viewModel::deleteEgressRule,
                             onCycleFallback = viewModel::cycleFallbackPolicy,
-                            onToggleChecklist = viewModel::toggleChecklistItem
-                        )
-                        GatewayTab.AUDIT -> AuditSettingsScreen(
-                            auditLogs = state.auditLogs,
-                            dlqEntries = state.dlqEntries,
-                            settings = state.settings,
-                            initialTab = auditInitialTab,
-                            onSaveSettings = viewModel::saveSettings,
-                            onRunWatchdog = viewModel::runWatchdogChecks,
-                            onRunPurge = viewModel::runPurgeJob,
+                            onToggleChecklist = viewModel::toggleChecklistItem,
                             onRetryDlq = viewModel::retryDlq,
                             onResolveDlq = viewModel::resolveDlq,
                             onDeleteDlq = viewModel::deleteDlq,
@@ -305,11 +324,13 @@ fun GatewayApp(
         ) {
             RelayBridgeSheet(
                 initialText = relayInitialText,
+                mappings = state.mappings,
                 onRelaySent = { dir, chars, parts ->
                     viewModel.logRelaySent(dir, chars, parts)
                 },
-                onOpenTargetWeb = { target ->
+                onOpenTargetWeb = { target, chatId ->
                     activeWebTarget = target
+                    pendingChatIdToOpen = chatId
                     currentTab = GatewayTab.SESSIONS
                 },
                 onClose = { relaySheetOpen = false }
@@ -325,7 +346,7 @@ private fun TabIconWithBadge(
     dlqCount: Int
 ) {
     val icon = if (selected) tab.selectedIcon else tab.unselectedIcon
-    if (tab == GatewayTab.AUDIT && dlqCount > 0) {
+    if (tab == GatewayTab.SETTINGS && dlqCount > 0) {
         BadgedBox(
             badge = {
                 Badge(containerColor = MaterialTheme.colorScheme.error) {

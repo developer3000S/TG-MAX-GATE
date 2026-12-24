@@ -107,4 +107,26 @@ object RelayHelper {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
     }
+
+    /**
+     * Builds a direct URL to open a specific chat inside web.telegram.org or web.max.ru.
+     * Falls back to the messenger home URL when chatId is blank.
+     */
+    fun buildWebChatUrl(target: MessengerTarget, chatId: String?, detailHint: String? = null): String {
+        val cleanId = chatId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return target.webUrl
+        return when (target) {
+            MessengerTarget.TELEGRAM -> {
+                "https://web.telegram.org/a/#$cleanId"
+            }
+            MessengerTarget.MAX -> {
+                val hint = detailHint?.trim().orEmpty()
+                when {
+                    hint.startsWith("https://") && hint.contains("max.ru") -> hint
+                    cleanId.startsWith("https://") && cleanId.contains("max.ru") -> cleanId
+                    else -> "https://web.max.ru/chat/$cleanId"
+                }
+            }
+        }
+    }
 }

@@ -63,11 +63,21 @@ import java.util.Locale
 fun AuditSettingsScreen(
     auditLogs: List<AuditLogEntity>,
     dlqEntries: List<com.example.data.local.DlqEntryEntity>,
+    egressRules: List<com.example.data.local.EgressRuleEntity>,
+    egressTestOutcome: com.example.data.EgressTestOutcome?,
+    fallbackPolicies: List<com.example.data.local.FallbackPolicyEntity>,
+    checklistItems: List<com.example.data.local.ChecklistItemEntity>,
     settings: GatewaySettings,
     initialTab: Int,
     onSaveSettings: (GatewaySettings) -> Unit,
     onRunWatchdog: () -> Unit,
     onRunPurge: () -> Unit,
+    onTestHost: (String) -> Unit,
+    onAddRule: (String, String, String, String) -> Unit,
+    onToggleRule: (com.example.data.local.EgressRuleEntity) -> Unit,
+    onDeleteRule: (com.example.data.local.EgressRuleEntity) -> Unit,
+    onCycleFallback: (com.example.data.local.FallbackPolicyEntity) -> Unit,
+    onToggleChecklist: (com.example.data.local.ChecklistItemEntity) -> Unit,
     onRetryDlq: (com.example.data.local.DlqEntryEntity) -> Unit,
     onResolveDlq: (com.example.data.local.DlqEntryEntity) -> Unit,
     onDeleteDlq: (com.example.data.local.DlqEntryEntity) -> Unit,
@@ -75,8 +85,8 @@ fun AuditSettingsScreen(
     onBuildExport: () -> String,
     modifier: Modifier = Modifier
 ) {
-    var tabIndex by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
-    val tabs = listOf("Журнал", "DLQ", "Настройки")
+    var tabIndex by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 3)) }
+    val tabs = listOf("Параметры", "Защита", "Журнал", "DLQ")
 
     Column(
         modifier = modifier
@@ -92,29 +102,41 @@ fun AuditSettingsScreen(
                     selected = tabIndex == idx,
                     onClick = { tabIndex = idx },
                     modifier = Modifier.height(48.dp),
-                    text = { Text(title, style = MaterialTheme.typography.labelLarge) }
+                    text = { Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
                 )
             }
         }
 
         when (tabIndex) {
-            0 -> AuditLogTab(
+            0 -> SettingsTab(
+                settings = settings,
+                onSave = onSaveSettings,
+                onTestConnection = onRunWatchdog,
+                onRunPurge = onRunPurge
+            )
+            1 -> SecurityScreen(
+                egressRules = egressRules,
+                egressTestOutcome = egressTestOutcome,
+                fallbackPolicies = fallbackPolicies,
+                checklistItems = checklistItems,
+                onTestHost = onTestHost,
+                onAddRule = onAddRule,
+                onToggleRule = onToggleRule,
+                onDeleteRule = onDeleteRule,
+                onCycleFallback = onCycleFallback,
+                onToggleChecklist = onToggleChecklist
+            )
+            2 -> AuditLogTab(
                 logs = auditLogs,
                 onBuildExport = onBuildExport
             )
-            1 -> DlqScreen(
+            else -> DlqScreen(
                 entries = dlqEntries,
                 onRetry = onRetryDlq,
                 onResolve = onResolveDlq,
                 onDelete = onDeleteDlq,
                 onPurge = onRunPurge,
                 onRecordTestCase = onRecordDlqTest
-            )
-            else -> SettingsTab(
-                settings = settings,
-                onSave = onSaveSettings,
-                onTestConnection = onRunWatchdog,
-                onRunPurge = onRunPurge
             )
         }
     }

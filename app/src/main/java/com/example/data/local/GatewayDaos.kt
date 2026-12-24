@@ -109,3 +109,15 @@ interface ChecklistDao {
     @Query("UPDATE checklist_items SET isChecked = :checked WHERE id = :id")
     suspend fun setChecked(id: String, checked: Boolean)
 }
+
+@Dao
+interface DiscoveredChatDao {
+    @Query("SELECT * FROM discovered_chats ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<DiscoveredChatEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<DiscoveredChatEntity>)
+
+    @Query("DELETE FROM discovered_chats WHERE updatedAt < :cutoff")
+    suspend fun purgeOlderThan(cutoff: Long): Int
+}

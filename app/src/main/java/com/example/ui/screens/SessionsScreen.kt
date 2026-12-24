@@ -38,9 +38,11 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.ForwardToInbox
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlaylistAddCheck
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -50,14 +52,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -79,11 +84,16 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.domain.ChatSource
+import com.example.domain.DiscoveredChat
 import com.example.domain.MessengerTarget
 import com.example.domain.RelayHelper
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.ChatPickerSheetContent
 import com.example.ui.components.InfoBanner
 import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONTokener
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -142,12 +152,18 @@ private data class SessionErrorState(
     val detail: String = ""
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionsScreen(
     activeTarget: MessengerTarget,
+    availableMaxChats: List<DiscoveredChat>,
+    availableTgChats: List<DiscoveredChat>,
+    pendingChatIdToOpen: String?,
+    onConsumePendingChatId: () -> Unit,
     onSelectTarget: (MessengerTarget) -> Unit,
     onOpenRelay: () -> Unit,
     onLogSessionEvent: (String, String, String) -> Unit,
+    onChatsDiscovered: (MessengerTarget, List<DiscoveredChat>, Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -172,6 +188,7 @@ fun SessionsScreen(
 
     var showClearDialog by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showChatSwitcher by remember { mutableStateOf(false) }
 
     // Lazily keep WebView instances so sessions persist across tab switches,
     // WITHOUT mounting two overlapping GL surfaces simultaneously in single-pane mode.
@@ -224,6 +241,41 @@ fun SessionsScreen(
         }
     }
 
+    // Navigate directly to a requested chat when jumping from RelayBridgeSheet or mappings
+    LaunchedEffect(activeTarget, pendingChatIdToOpen) {
+        val requestedId = pendingChatIdToOpen?.trim().orEmpty()
+        if (requestedId.isNotEmpty()) {
+            val chatList = if (activeTarget == MessengerTarget.MAX) availableMaxChats else availableTgChats
+            val hint = chatList.firstOrNull { it.id == requestedId }?.detail
+            val url = RelayHelper.buildWebChatUrl(activeTarget, requestedId, hint)
+            currentWebView.post {
+                if (activeTarget == MessengerTarget.MAX) {
+                    maxError = null
+                    maxCommitted = false
+                } else {
+                    tgError = null
+                    tgCommitted = false
+                }
+                currentWebView.loadUrl(url)
+            }
+            onConsumePendingChatId()
+        }
+    }
+
+    // Periodically read visible chat list metadata (id, title, type only) once SPA commits
+    LaunchedEffect(activeTarget, currentCommitted, currentUrl) {
+        if (currentCommitted && currentError == null) {
+            delay(2_800)
+            extractChatsFromWebView(currentWebView, activeTarget) { found ->
+                onChatsDiscovered(activeTarget, found, false)
+            }
+            delay(5_000)
+            extractChatsFromWebView(currentWebView, activeTarget) { found ->
+                onChatsDiscovered(activeTarget, found, false)
+            }
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
@@ -233,6 +285,12 @@ fun SessionsScreen(
                     maxWebView.resumeTimers()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
+                    extractChatsFromWebView(maxWebView, MessengerTarget.MAX) { found ->
+                        if (found.isNotEmpty()) onChatsDiscovered(MessengerTarget.MAX, found, false)
+                    }
+                    extractChatsFromWebView(tgWebView, MessengerTarget.TELEGRAM) { found ->
+                        if (found.isNotEmpty()) onChatsDiscovered(MessengerTarget.TELEGRAM, found, false)
+                    }
                     maxWebView.onPause()
                     tgWebView.onPause()
                     CookieManager.getInstance().flush()
@@ -366,17 +424,13 @@ fun SessionsScreen(
                         }
 
                         IconButton(
-                            onClick = { toggleUserAgent() },
-                            modifier = Modifier.testTag("session_ua_toggle_button")
+                            onClick = { showChatSwitcher = true },
+                            modifier = Modifier.testTag("session_chat_switcher_button")
                         ) {
                             Icon(
-                                imageVector = if (isDesktopMode) Icons.Outlined.Computer else Icons.Outlined.Smartphone,
-                                contentDescription = if (isDesktopMode) "Режим ПК (нажмите для мобильного)" else "Мобильный режим (нажмите для ПК)",
-                                tint = if (isDesktopMode) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                imageVector = Icons.Outlined.Forum,
+                                contentDescription = "Быстро переключиться на чат ${activeTarget.title}",
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
 
@@ -406,6 +460,21 @@ fun SessionsScreen(
                                 expanded = showOverflowMenu,
                                 onDismissRequest = { showOverflowMenu = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Считать чаты в связки") },
+                                    leadingIcon = { Icon(Icons.Outlined.PlaylistAddCheck, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        extractChatsFromWebView(currentWebView, activeTarget) { found ->
+                                            onChatsDiscovered(activeTarget, found, true)
+                                            onLogSessionEvent(
+                                                "WEB_CHATS_SCAN",
+                                                activeTarget.title,
+                                                "Считано метаданных чатов из веб-сессии: ${found.size}"
+                                            )
+                                        }
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Обновить страницу") },
                                     leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
@@ -721,6 +790,53 @@ fun SessionsScreen(
             }
         )
     }
+
+    if (showChatSwitcher) {
+        val activeChats = if (activeTarget == MessengerTarget.MAX) availableMaxChats else availableTgChats
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showChatSwitcher = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            ChatPickerSheetContent(
+                platform = activeTarget,
+                chats = activeChats,
+                selectedId = "",
+                isLoading = false,
+                statusNote = if (activeChats.isNotEmpty()) {
+                    "Нажмите на чат, чтобы открыть его прямо в веб-сессии ${activeTarget.title}."
+                } else {
+                    "Войдите в ${activeTarget.title} и нажмите «Обновить» — список чатов сохранится локально."
+                },
+                errorNote = null,
+                onRefresh = {
+                    extractChatsFromWebView(currentWebView, activeTarget) { found ->
+                        onChatsDiscovered(activeTarget, found, true)
+                    }
+                },
+                onSelectChat = { chat ->
+                    showChatSwitcher = false
+                    val url = RelayHelper.buildWebChatUrl(activeTarget, chat.id, chat.detail)
+                    if (activeTarget == MessengerTarget.MAX) {
+                        maxError = null
+                        maxCommitted = false
+                    } else {
+                        tgError = null
+                        tgCommitted = false
+                    }
+                    currentWebView.loadUrl(url)
+                },
+                onApplyManualId = { id ->
+                    showChatSwitcher = false
+                    val url = RelayHelper.buildWebChatUrl(activeTarget, id)
+                    currentWebView.loadUrl(url)
+                },
+                onOpenWebSession = { showChatSwitcher = false },
+                onDismiss = { showChatSwitcher = false }
+            )
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -917,3 +1033,152 @@ private fun createSecureMessengerWebView(
         }
     }
 }
+
+/**
+ * Strictly read-only DOM metadata scan (chat ID, display title, inferred type).
+ * NEVER reads message text, history, cookies, or tokens.
+ */
+private fun extractChatsFromWebView(
+    webView: WebView,
+    target: MessengerTarget,
+    onResult: (List<DiscoveredChat>) -> Unit
+) {
+    val script = when (target) {
+        MessengerTarget.TELEGRAM -> """
+            (function() {
+              try {
+                var out = [];
+                var seen = {};
+                function add(id, title, cls) {
+                  if (!id) return;
+                  id = String(id).trim();
+                  if (!/^(-?\d{5,16}|@[A-Za-z0-9_]{3,})$/.test(id)) return;
+                  if (seen[id]) return;
+                  title = (title || '').replace(/\s+/g, ' ').trim();
+                  if (title.length > 80) title = title.slice(0, 80);
+                  if (!title) return;
+                  var t = 'GROUP';
+                  var low = (cls || '').toLowerCase();
+                  if (low.indexOf('channel') >= 0 || low.indexOf('broadcast') >= 0) t = 'CHANNEL';
+                  else if (id.indexOf('-100') === 0) t = 'GROUP';
+                  else if (id.charAt(0) !== '-' && id.charAt(0) !== '@') t = 'BOT_DIALOG';
+                  seen[id] = true;
+                  out.push({ id: id, title: title, chatType: t, detail: '' });
+                }
+                var nodes = document.querySelectorAll('[data-peer-id], a[href*="#"]');
+                for (var i = 0; i < nodes.length && out.length < 150; i++) {
+                  var el = nodes[i];
+                  var pid = el.getAttribute('data-peer-id');
+                  if (!pid) {
+                    var href = el.getAttribute('href') || '';
+                    var m = href.match(/#(-?\d{5,16}|@[A-Za-z0-9_]{3,})/);
+                    if (m) pid = m[1];
+                  }
+                  if (!pid) continue;
+                  var titleEl = el.querySelector('.fullName, .peer-title, .user-title, .title, h3, h4');
+                  var title = titleEl ? titleEl.textContent : '';
+                  if (!title) {
+                    var firstLine = (el.innerText || '').split('\n')[0] || '';
+                    title = firstLine;
+                  }
+                  add(pid, title, (el.className || '') + ' ' + (el.getAttribute('data-peer-type') || ''));
+                }
+                return JSON.stringify(out);
+              } catch (e) {
+                return '[]';
+              }
+            })();
+        """.trimIndent()
+
+        MessengerTarget.MAX -> """
+            (function() {
+              try {
+                var out = [];
+                var seen = {};
+                function add(id, title, hint) {
+                  if (!id) return;
+                  id = String(id).trim();
+                  if (!/^(-?\d{4,20}|@[A-Za-z0-9_]{3,}|[A-Za-z0-9_-]{6,32})$/.test(id)) return;
+                  var bad = ['settings','profile','contacts','calls','login','auth','web','chats','search','archive','saved','menu','home','app'];
+                  if (bad.indexOf(id.toLowerCase()) >= 0) return;
+                  if (seen[id]) return;
+                  title = (title || '').replace(/\s+/g, ' ').trim();
+                  if (title.length > 80) title = title.slice(0, 80);
+                  if (!title) return;
+                  var low = (hint || '').toLowerCase();
+                  var t = 'GROUP';
+                  if (low.indexOf('channel') >= 0 || low.indexOf('канал') >= 0) t = 'CHANNEL';
+                  else if (low.indexOf('dialog') >= 0 || low.indexOf('user') >= 0 || (id.charAt(0) !== '-' && /^\d+$/.test(id))) t = 'BOT_DIALOG';
+                  seen[id] = true;
+                  out.push({ id: id, title: title, chatType: t, detail: '' });
+                }
+                var nodes = document.querySelectorAll('[data-chat-id], [data-peer-id], a[href]');
+                for (var i = 0; i < nodes.length && out.length < 150; i++) {
+                  var el = nodes[i];
+                  var cid = el.getAttribute('data-chat-id') || el.getAttribute('data-peer-id');
+                  var href = el.getAttribute('href') || '';
+                  if (!cid && href) {
+                    var m = href.match(/\/(?:chat|chats|c|dialog|channel)\/(-?\d{4,20}|@[A-Za-z0-9_]{3,})/)
+                      || href.match(/^\/(-?\d{5,20})$/)
+                      || href.match(/#(-?\d{5,20})$/);
+                    if (m) cid = m[1];
+                  }
+                  if (!cid) continue;
+                  var titleEl = el.querySelector('h1, h2, h3, h4, [class*="title"], [class*="name"], strong');
+                  var title = titleEl ? titleEl.textContent : '';
+                  if (!title) {
+                    var lines = (el.innerText || '').split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
+                    title = lines.length ? lines[0] : '';
+                  }
+                  add(cid, title, (el.className || '') + ' ' + href);
+                }
+                return JSON.stringify(out);
+              } catch (e) {
+                return '[]';
+              }
+            })();
+        """.trimIndent()
+    }
+
+    runCatching {
+        webView.evaluateJavascript(script) { raw ->
+            if (raw.isNullOrBlank() || raw == "null") {
+                onResult(emptyList())
+                return@evaluateJavascript
+            }
+            val parsedList = runCatching {
+                val decoded = JSONTokener(raw).nextValue()
+                val jsonString = when (decoded) {
+                    is String -> decoded
+                    else -> raw
+                }
+                val arr = JSONArray(jsonString)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        val title = obj.optString("title").trim()
+                        val type = obj.optString("chatType", "GROUP").trim()
+                        val detail = obj.optString("detail").trim()
+                        if (id.isNotBlank() && title.isNotBlank()) {
+                            add(
+                                DiscoveredChat(
+                                    id = id,
+                                    title = title,
+                                    chatType = if (type in setOf("GROUP", "CHANNEL", "BOT_DIALOG")) type else "GROUP",
+                                    platform = target,
+                                    source = ChatSource.WEB_SESSION,
+                                    detail = detail
+                                )
+                            )
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+            onResult(parsedList)
+        }
+    }.onFailure {
+        onResult(emptyList())
+    }
+}
+

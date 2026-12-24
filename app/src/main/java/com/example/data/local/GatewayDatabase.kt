@@ -15,9 +15,10 @@ import kotlinx.coroutines.launch
         AuditLogEntity::class,
         EgressRuleEntity::class,
         FallbackPolicyEntity::class,
-        ChecklistItemEntity::class
+        ChecklistItemEntity::class,
+        DiscoveredChatEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class GatewayDatabase : RoomDatabase() {
@@ -27,6 +28,7 @@ abstract class GatewayDatabase : RoomDatabase() {
     abstract fun egressRuleDao(): EgressRuleDao
     abstract fun fallbackPolicyDao(): FallbackPolicyDao
     abstract fun checklistDao(): ChecklistDao
+    abstract fun discoveredChatDao(): DiscoveredChatDao
 
     companion object {
         @Volatile

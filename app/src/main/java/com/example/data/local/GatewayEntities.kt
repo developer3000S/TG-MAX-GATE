@@ -81,3 +81,15 @@ data class ChecklistItemEntity(
     val specRef: String,
     val isChecked: Boolean = false
 )
+
+@Entity(tableName = "discovered_chats")
+data class DiscoveredChatEntity(
+    @PrimaryKey val uniqueKey: String, // "${platform}_${chatId}"
+    val platform: String,              // "MAX" or "TELEGRAM"
+    val chatId: String,
+    val title: String,
+    val chatType: String,              // "GROUP", "CHANNEL", "BOT_DIALOG"
+    val source: String,                // "WEB_SESSION", "BOT_API"
+    val detail: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)

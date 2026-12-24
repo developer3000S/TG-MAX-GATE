@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
@@ -55,8 +58,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.ChatMappingEntity
+import com.example.domain.DiscoveredChat
 import com.example.domain.GatewayLogic
+import com.example.domain.MessengerTarget
 import com.example.ui.components.BadgeTone
+import com.example.ui.components.ChatPickerSheetContent
 import com.example.ui.components.GlassCard
 import com.example.ui.components.InfoBanner
 import com.example.ui.components.StatusPill
@@ -68,6 +74,17 @@ import java.util.Locale
 @Composable
 fun MappingsScreen(
     mappings: List<ChatMappingEntity>,
+    availableMaxChats: List<DiscoveredChat>,
+    availableTgChats: List<DiscoveredChat>,
+    isDiscoveringMax: Boolean,
+    isDiscoveringTg: Boolean,
+    maxDiscoveryStatus: String?,
+    maxDiscoveryError: String?,
+    tgDiscoveryStatus: String?,
+    tgDiscoveryError: String?,
+    onRefreshMaxChats: () -> Unit,
+    onRefreshTgChats: () -> Unit,
+    onOpenWebSession: (MessengerTarget) -> Unit,
     onSaveMapping: (ChatMappingEntity) -> Unit,
     onToggleEnabled: (ChatMappingEntity) -> Unit,
     onDeleteMapping: (ChatMappingEntity) -> Unit,
@@ -174,6 +191,21 @@ fun MappingsScreen(
         ) {
             MappingEditorSheet(
                 initial = editingMapping,
+                availableMaxChats = availableMaxChats,
+                availableTgChats = availableTgChats,
+                isDiscoveringMax = isDiscoveringMax,
+                isDiscoveringTg = isDiscoveringTg,
+                maxDiscoveryStatus = maxDiscoveryStatus,
+                maxDiscoveryError = maxDiscoveryError,
+                tgDiscoveryStatus = tgDiscoveryStatus,
+                tgDiscoveryError = tgDiscoveryError,
+                onRefreshMaxChats = onRefreshMaxChats,
+                onRefreshTgChats = onRefreshTgChats,
+                onOpenWebSession = { target ->
+                    showSheet = false
+                    editingMapping = null
+                    onOpenWebSession(target)
+                },
                 onSave = { entity ->
                     onSaveMapping(entity)
                     showSheet = false
@@ -374,19 +406,34 @@ private fun MappingCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MappingEditorSheet(
     initial: ChatMappingEntity?,
+    availableMaxChats: List<DiscoveredChat>,
+    availableTgChats: List<DiscoveredChat>,
+    isDiscoveringMax: Boolean,
+    isDiscoveringTg: Boolean,
+    maxDiscoveryStatus: String?,
+    maxDiscoveryError: String?,
+    tgDiscoveryStatus: String?,
+    tgDiscoveryError: String?,
+    onRefreshMaxChats: () -> Unit,
+    onRefreshTgChats: () -> Unit,
+    onOpenWebSession: (MessengerTarget) -> Unit,
     onSave: (ChatMappingEntity) -> Unit,
     onCancel: () -> Unit
 ) {
     var title by remember { mutableStateOf(initial?.title ?: "") }
     var maxChatId by remember { mutableStateOf(initial?.maxChatId ?: "") }
     var tgChatId by remember { mutableStateOf(initial?.tgChatId ?: "") }
+    var selectedMaxTitle by remember { mutableStateOf<String?>(null) }
+    var selectedTgTitle by remember { mutableStateOf<String?>(null) }
     var chatType by remember { mutableStateOf(initial?.chatType ?: "GROUP") }
     var direction by remember { mutableStateOf(initial?.direction ?: "BIDIRECTIONAL") }
     var linkCode by remember { mutableStateOf(initial?.linkCode ?: "") }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var pickerTarget by remember { mutableStateOf<MessengerTarget?>(null) }
 
     Column(
         modifier = Modifier
@@ -420,27 +467,89 @@ private fun MappingEditorSheet(
                 .testTag("mapping_title_input")
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedTextField(
-                value = maxChatId,
-                onValueChange = { maxChatId = it },
-                label = { Text("MAX chat_id") },
-                placeholder = { Text("-70123456") },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("mapping_max_id_input")
-            )
-            OutlinedTextField(
-                value = tgChatId,
-                onValueChange = { tgChatId = it },
-                label = { Text("TG chat_id") },
-                placeholder = { Text("-1001234567890") },
-                singleLine = true,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("mapping_tg_id_input")
-            )
+        ChatIdSelectorField(
+            label = "MAX chat_id",
+            value = maxChatId,
+            placeholder = "Нажмите для выбора группы / канала MAX",
+            helperText = selectedMaxTitle
+                ?: if (availableMaxChats.isNotEmpty()) {
+                    "Доступно чатов MAX: ${availableMaxChats.size} — нажмите для выбора"
+                } else {
+                    "Нажмите, чтобы выбрать из сессии, Bot API или ввести вручную"
+                },
+            testTag = "mapping_max_id_input",
+            onClick = {
+                pickerTarget = MessengerTarget.MAX
+                onRefreshMaxChats()
+            }
+        )
+
+        ChatIdSelectorField(
+            label = "TG chat_id",
+            value = tgChatId,
+            placeholder = "Нажмите для выбора группы / канала Telegram",
+            helperText = selectedTgTitle
+                ?: if (availableTgChats.isNotEmpty()) {
+                    "Доступно чатов Telegram: ${availableTgChats.size} — нажмите для выбора"
+                } else {
+                    "Нажмите, чтобы выбрать из сессии, Bot API или ввести вручную"
+                },
+            testTag = "mapping_tg_id_input",
+            onClick = {
+                pickerTarget = MessengerTarget.TELEGRAM
+                onRefreshTgChats()
+            }
+        )
+
+        pickerTarget?.let { target ->
+            val isMax = target == MessengerTarget.MAX
+            val pickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { pickerTarget = null },
+                sheetState = pickerSheetState,
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                ChatPickerSheetContent(
+                    platform = target,
+                    chats = if (isMax) availableMaxChats else availableTgChats,
+                    selectedId = if (isMax) maxChatId else tgChatId,
+                    isLoading = if (isMax) isDiscoveringMax else isDiscoveringTg,
+                    statusNote = if (isMax) maxDiscoveryStatus else tgDiscoveryStatus,
+                    errorNote = if (isMax) maxDiscoveryError else tgDiscoveryError,
+                    onRefresh = { if (isMax) onRefreshMaxChats() else onRefreshTgChats() },
+                    onSelectChat = { chat ->
+                        if (isMax) {
+                            maxChatId = chat.id
+                            selectedMaxTitle = chat.title
+                        } else {
+                            tgChatId = chat.id
+                            selectedTgTitle = chat.title
+                        }
+                        if (title.isBlank() && chat.title.isNotBlank()) {
+                            title = chat.title
+                        }
+                        chatType = chat.chatType
+                        validationError = null
+                        pickerTarget = null
+                    },
+                    onApplyManualId = { id ->
+                        if (isMax) {
+                            maxChatId = id
+                            selectedMaxTitle = null
+                        } else {
+                            tgChatId = id
+                            selectedTgTitle = null
+                        }
+                        validationError = null
+                        pickerTarget = null
+                    },
+                    onOpenWebSession = {
+                        pickerTarget = null
+                        onOpenWebSession(target)
+                    },
+                    onDismiss = { pickerTarget = null }
+                )
+            }
         }
 
         Text(
@@ -552,5 +661,40 @@ private fun MappingEditorSheet(
                 Text("Сохранить")
             }
         }
+    }
+}
+
+@Composable
+private fun ChatIdSelectorField(
+    label: String,
+    value: String,
+    placeholder: String,
+    helperText: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            placeholder = { Text(placeholder) },
+            supportingText = { Text(helperText) },
+            trailingIcon = {
+                Icon(
+                    imageVector = Icons.Outlined.ArrowDropDown,
+                    contentDescription = "Открыть список чатов для $label"
+                )
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .clickable(onClick = onClick)
+                .testTag(testTag)
+        )
     }
 }

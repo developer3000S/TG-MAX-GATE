@@ -135,14 +135,22 @@ fun DashboardScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        StatusPill(text = "WEB.MAX.RU", tone = BadgeTone.PRIMARY, dot = true)
+                        StatusPill(
+                            text = if (state.maxSessionLoggedIn) "ВХОД ВЫПОЛНЕН" else "НУЖЕН ВХОД",
+                            tone = if (state.maxSessionLoggedIn) BadgeTone.SUCCESS else BadgeTone.WARNING,
+                            dot = true
+                        )
                         Text(
-                            text = "Войти в MAX",
+                            text = "MAX Web",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "По номеру или QR-коду",
+                            text = if (state.availableMaxChats.isNotEmpty()) {
+                                "Чатов в базе: ${state.availableMaxChats.size}"
+                            } else {
+                                "По номеру или QR-коду"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -158,14 +166,22 @@ fun DashboardScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        StatusPill(text = "WEB.TELEGRAM", tone = BadgeTone.SUCCESS, dot = true)
+                        StatusPill(
+                            text = if (state.tgSessionLoggedIn) "ВХОД ВЫПОЛНЕН" else "НУЖЕН ВХОД",
+                            tone = if (state.tgSessionLoggedIn) BadgeTone.SUCCESS else BadgeTone.WARNING,
+                            dot = true
+                        )
                         Text(
-                            text = "Войти в TG",
+                            text = "Telegram Web",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "По номеру или QR-коду",
+                            text = if (state.availableTgChats.isNotEmpty()) {
+                                "Чатов в базе: ${state.availableTgChats.size}"
+                            } else {
+                                "По номеру или QR-коду"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

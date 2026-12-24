@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.webkit.CookieManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.EgressTestOutcome
@@ -15,13 +16,15 @@ import com.example.data.local.GatewayDatabase
 import com.example.data.network.EndpointCheckResult
 import com.example.data.prefs.GatewaySettings
 import com.example.data.prefs.GatewaySettingsStore
+import com.example.domain.ChatSource
+import com.example.domain.DiscoveredChat
+import com.example.domain.MessengerTarget
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -40,7 +43,17 @@ data class GatewayUiState(
     val egressTestOutcome: EgressTestOutcome? = null,
     val isCheckingNetwork: Boolean = false,
     val lastWatchdogTimestamp: Long? = null,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val availableMaxChats: List<DiscoveredChat> = emptyList(),
+    val availableTgChats: List<DiscoveredChat> = emptyList(),
+    val isDiscoveringMax: Boolean = false,
+    val isDiscoveringTg: Boolean = false,
+    val maxDiscoveryStatus: String? = null,
+    val maxDiscoveryError: String? = null,
+    val tgDiscoveryStatus: String? = null,
+    val tgDiscoveryError: String? = null,
+    val maxSessionLoggedIn: Boolean = false,
+    val tgSessionLoggedIn: Boolean = false
 ) {
     val activeMappingsCount: Int get() = mappings.count { it.direction != "DISABLED" }
     val pendingDlqCount: Int get() = dlqEntries.count { it.status != "RESOLVED" }
@@ -74,6 +87,15 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     private val _lastWatchdog = MutableStateFlow<Long?>(null)
     private val _snackbar = MutableStateFlow<String?>(null)
 
+    private val _isDiscoveringMax = MutableStateFlow(false)
+    private val _isDiscoveringTg = MutableStateFlow(false)
+    private val _maxDiscoveryStatus = MutableStateFlow<String?>(null)
+    private val _maxDiscoveryError = MutableStateFlow<String?>(null)
+    private val _tgDiscoveryStatus = MutableStateFlow<String?>(null)
+    private val _tgDiscoveryError = MutableStateFlow<String?>(null)
+    private val _maxLoggedIn = MutableStateFlow(checkDomainHasCookies("https://web.max.ru/"))
+    private val _tgLoggedIn = MutableStateFlow(checkDomainHasCookies("https://web.telegram.org/a/"))
+
     private val dataBundle = combine(
         repository.mappings,
         repository.dlqEntries,
@@ -98,16 +120,47 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         _egressTest,
         _isChecking,
         _lastWatchdog,
-        _snackbar
-    ) { egressTest, checking, watchdogTs, snackbar ->
-        TransientBundle(egressTest, checking, watchdogTs, snackbar)
+        _snackbar,
+        repository.discoveredChats
+    ) { egressTest, checking, watchdogTs, snackbar, persistedChats ->
+        TransientBundle(egressTest, checking, watchdogTs, snackbar, persistedChats)
+    }
+
+    private val maxDiscoveryBundle = combine(
+        _maxLoggedIn,
+        _isDiscoveringMax,
+        _maxDiscoveryStatus,
+        _maxDiscoveryError
+    ) { loggedIn, loading, status, error ->
+        PlatformDiscoveryState(loggedIn, loading, status, error)
+    }
+
+    private val tgDiscoveryBundle = combine(
+        _tgLoggedIn,
+        _isDiscoveringTg,
+        _tgDiscoveryStatus,
+        _tgDiscoveryError
+    ) { loggedIn, loading, status, error ->
+        PlatformDiscoveryState(loggedIn, loading, status, error)
     }
 
     val uiState: StateFlow<GatewayUiState> = combine(
         dataBundle,
         metaBundle,
-        transientBundle
-    ) { data, meta, trans ->
+        transientBundle,
+        maxDiscoveryBundle,
+        tgDiscoveryBundle
+    ) { data, meta, trans, maxDisc, tgDisc ->
+        val mergedMax = mergeAvailableChats(
+            platform = MessengerTarget.MAX,
+            persistedChats = trans.persistedChats.filter { it.platform == MessengerTarget.MAX },
+            mappings = data.mappings
+        )
+        val mergedTg = mergeAvailableChats(
+            platform = MessengerTarget.TELEGRAM,
+            persistedChats = trans.persistedChats.filter { it.platform == MessengerTarget.TELEGRAM },
+            mappings = data.mappings
+        )
         GatewayUiState(
             mappings = data.mappings,
             dlqEntries = data.dlq,
@@ -122,7 +175,17 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
             egressTestOutcome = trans.egressTest,
             isCheckingNetwork = trans.checking,
             lastWatchdogTimestamp = trans.watchdogTs,
-            snackbarMessage = trans.snackbar
+            snackbarMessage = trans.snackbar,
+            availableMaxChats = mergedMax,
+            availableTgChats = mergedTg,
+            isDiscoveringMax = maxDisc.isLoading,
+            isDiscoveringTg = tgDisc.isLoading,
+            maxDiscoveryStatus = maxDisc.statusNote,
+            maxDiscoveryError = maxDisc.errorNote,
+            tgDiscoveryStatus = tgDisc.statusNote,
+            tgDiscoveryError = tgDisc.errorNote,
+            maxSessionLoggedIn = maxDisc.loggedIn || mergedMax.any { it.source == ChatSource.WEB_SESSION },
+            tgSessionLoggedIn = tgDisc.loggedIn || mergedTg.any { it.source == ChatSource.WEB_SESSION }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -142,8 +205,28 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         val egressTest: EgressTestOutcome?,
         val checking: Boolean,
         val watchdogTs: Long?,
-        val snackbar: String?
+        val snackbar: String?,
+        val persistedChats: List<DiscoveredChat>
     )
+
+    private data class PlatformDiscoveryState(
+        val loggedIn: Boolean,
+        val isLoading: Boolean,
+        val statusNote: String?,
+        val errorNote: String?
+    )
+
+    private fun checkDomainHasCookies(url: String): Boolean {
+        return runCatching {
+            val cookies = CookieManager.getInstance().getCookie(url)
+            !cookies.isNullOrBlank()
+        }.getOrDefault(false)
+    }
+
+    fun refreshSessionLoginStatus() {
+        _maxLoggedIn.value = checkDomainHasCookies(MessengerTarget.MAX.webUrl)
+        _tgLoggedIn.value = checkDomainHasCookies(MessengerTarget.TELEGRAM.webUrl)
+    }
 
     fun clearSnackbar() {
         _snackbar.value = null
@@ -311,6 +394,70 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.logAudit(action, target, detail, "INFO")
         }
+    }
+
+    fun mergeWebSessionChats(target: MessengerTarget, discovered: List<DiscoveredChat>, isManual: Boolean) {
+        refreshSessionLoginStatus()
+        if (discovered.isNotEmpty()) {
+            viewModelScope.launch {
+                repository.saveDiscoveredChats(discovered)
+            }
+        }
+        if (isManual) {
+            _snackbar.value = if (discovered.isNotEmpty()) {
+                "Сохранено чатов ${target.title}: ${discovered.size} (без текстов сообщений)"
+            } else {
+                "Чаты ${target.title} не найдены. Войдите в аккаунт и прокрутите список чатов."
+            }
+        }
+    }
+
+    fun refreshAvailableMaxChats() {
+        val settings = uiState.value.settings
+        if (_isDiscoveringMax.value) return
+        viewModelScope.launch {
+            _isDiscoveringMax.value = true
+            _maxDiscoveryError.value = null
+            val res = repository.discoverMaxChats(settings)
+            _maxDiscoveryStatus.value = res.statusNote.ifBlank { null }
+            _maxDiscoveryError.value = res.errorNote
+            _isDiscoveringMax.value = false
+        }
+    }
+
+    fun refreshAvailableTgChats() {
+        val settings = uiState.value.settings
+        if (_isDiscoveringTg.value) return
+        viewModelScope.launch {
+            _isDiscoveringTg.value = true
+            _tgDiscoveryError.value = null
+            val res = repository.discoverTelegramChats(settings)
+            _tgDiscoveryStatus.value = res.statusNote.ifBlank { null }
+            _tgDiscoveryError.value = res.errorNote
+            _isDiscoveringTg.value = false
+        }
+    }
+
+    private fun mergeAvailableChats(
+        platform: MessengerTarget,
+        persistedChats: List<DiscoveredChat>,
+        mappings: List<ChatMappingEntity>
+    ): List<DiscoveredChat> {
+        val map = LinkedHashMap<String, DiscoveredChat>()
+        persistedChats.forEach { map[it.id] = it }
+        mappings.forEach { entity ->
+            val id = if (platform == MessengerTarget.MAX) entity.maxChatId.trim() else entity.tgChatId.trim()
+            if (id.isNotBlank() && !map.containsKey(id)) {
+                map[id] = DiscoveredChat(
+                    id = id,
+                    title = entity.title.ifBlank { id },
+                    chatType = entity.chatType,
+                    platform = platform,
+                    source = ChatSource.EXISTING_MAPPING
+                )
+            }
+        }
+        return map.values.toList()
     }
 
     fun buildAuditExportText(): String {

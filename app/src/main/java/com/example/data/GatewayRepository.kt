@@ -3,6 +3,7 @@ package com.example.data
 import com.example.data.local.AuditLogEntity
 import com.example.data.local.ChatMappingEntity
 import com.example.data.local.ChecklistItemEntity
+import com.example.data.local.DiscoveredChatEntity
 import com.example.data.local.DlqEntryEntity
 import com.example.data.local.EgressRuleEntity
 import com.example.data.local.FallbackPolicyEntity
@@ -11,13 +12,18 @@ import com.example.data.network.EndpointCheckResult
 import com.example.data.network.GatewayNetworkClient
 import com.example.data.prefs.GatewaySettings
 import com.example.data.prefs.GatewaySettingsStore
+import com.example.domain.ChatDiscoveryResult
+import com.example.domain.ChatSource
+import com.example.domain.DiscoveredChat
 import com.example.domain.GatewayLogic
+import com.example.domain.MessengerTarget
 import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 data class PurgeSummary(
@@ -57,6 +63,20 @@ class GatewayRepository(
     val egressRules: Flow<List<EgressRuleEntity>> = db.egressRuleDao().observeAll()
     val fallbackPolicies: Flow<List<FallbackPolicyEntity>> = db.fallbackPolicyDao().observeAll()
     val checklistItems: Flow<List<ChecklistItemEntity>> = db.checklistDao().observeAll()
+    val discoveredChats: Flow<List<DiscoveredChat>> = db.discoveredChatDao().observeAll().map { entities ->
+        entities.mapNotNull { entity ->
+            val target = runCatching { MessengerTarget.valueOf(entity.platform) }.getOrNull() ?: return@mapNotNull null
+            val source = runCatching { ChatSource.valueOf(entity.source) }.getOrDefault(ChatSource.WEB_SESSION)
+            DiscoveredChat(
+                id = entity.chatId,
+                title = entity.title,
+                chatType = entity.chatType,
+                platform = target,
+                source = source,
+                detail = entity.detail
+            )
+        }
+    }
     val settings: Flow<GatewaySettings> = settingsStore.settingsFlow
 
     private val networkClient = GatewayNetworkClient(
@@ -198,9 +218,11 @@ class GatewayRepository(
     suspend fun runPurgeJob(): PurgeSummary {
         val now = System.currentTimeMillis()
         val yearAgo = now - 365L * 24 * 60 * 60 * 1000
+        val ninetyDaysAgo = now - 90L * 24 * 60 * 60 * 1000
         val mappingsRemoved = db.chatMappingDao().purgeExpired(now)
         val dlqRemoved = db.dlqDao().purgeExpired(now)
         val auditRemoved = db.auditLogDao().purgeOlderThan(yearAgo)
+        db.discoveredChatDao().purgeOlderThan(ninetyDaysAgo)
         logAudit(
             action = "PURGE_JOB",
             target = "Очистка метаданных (TTL)",
@@ -208,6 +230,28 @@ class GatewayRepository(
             severity = "INFO"
         )
         return PurgeSummary(mappingsRemoved, dlqRemoved, auditRemoved)
+    }
+
+    suspend fun saveDiscoveredChats(chats: List<DiscoveredChat>) {
+        if (chats.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val entities = chats
+            .filter { it.id.isNotBlank() && it.title.isNotBlank() }
+            .map { chat ->
+                DiscoveredChatEntity(
+                    uniqueKey = "${chat.platform.name}_${chat.id.trim()}",
+                    platform = chat.platform.name,
+                    chatId = chat.id.trim(),
+                    title = chat.title.trim(),
+                    chatType = chat.chatType,
+                    source = chat.source.name,
+                    detail = chat.detail,
+                    updatedAt = now
+                )
+            }
+        if (entities.isNotEmpty()) {
+            db.discoveredChatDao().upsertAll(entities)
+        }
     }
 
     suspend fun addEgressRule(pattern: String, port: String, purpose: String, ruleType: String) {
@@ -389,6 +433,34 @@ class GatewayRepository(
             detail = "${res.summary} (${res.latencyMs} мс)",
             severity = if (res.ok) "INFO" else "WARN"
         )
+        return res
+    }
+
+    suspend fun discoverMaxChats(settings: GatewaySettings): ChatDiscoveryResult {
+        val res = networkClient.discoverMaxChats(settings.maxBotToken)
+        if (res.chats.isNotEmpty()) {
+            saveDiscoveredChats(res.chats)
+            logAudit(
+                action = "DISCOVER_MAX_CHATS",
+                target = "platform-api2.max.ru",
+                detail = "Обнаружено метаданных чатов MAX: ${res.chats.size}",
+                severity = "INFO"
+            )
+        }
+        return res
+    }
+
+    suspend fun discoverTelegramChats(settings: GatewaySettings): ChatDiscoveryResult {
+        val res = networkClient.discoverTelegramChats(settings.tgBotToken)
+        if (res.chats.isNotEmpty()) {
+            saveDiscoveredChats(res.chats)
+            logAudit(
+                action = "DISCOVER_TG_CHATS",
+                target = "api.telegram.org",
+                detail = "Обнаружено метаданных чатов Telegram: ${res.chats.size}",
+                severity = "INFO"
+            )
+        }
         return res
     }
 

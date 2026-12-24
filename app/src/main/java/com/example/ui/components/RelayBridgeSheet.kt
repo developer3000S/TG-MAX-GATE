@@ -10,17 +10,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.AltRoute
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.local.ChatMappingEntity
+import com.example.domain.FormattingConversionResult
 import com.example.domain.GatewayLogic
 import com.example.domain.MessengerTarget
 import com.example.domain.RelayHelper
@@ -44,22 +50,34 @@ import com.example.domain.RelayHelper
 @Composable
 fun RelayBridgeSheet(
     initialText: String,
+    mappings: List<ChatMappingEntity> = emptyList(),
     onRelaySent: (direction: String, charCount: Int, parts: Int) -> Unit,
-    onOpenTargetWeb: (MessengerTarget) -> Unit,
+    onOpenTargetWeb: (target: MessengerTarget, chatId: String?) -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val activeMappings = remember(mappings) { mappings.filter { it.direction != "DISABLED" } }
+    var selectedMappingId by remember { mutableStateOf<Long?>(null) }
+    val selectedMapping = remember(activeMappings, selectedMappingId) {
+        activeMappings.firstOrNull { it.id == selectedMappingId }
+    }
+
     var direction by remember { mutableStateOf("TG_TO_MAX") }
     var text by remember(initialText) { mutableStateOf(initialText) }
 
     val target = if (direction == "TG_TO_MAX") MessengerTarget.MAX else MessengerTarget.TELEGRAM
+    val targetChatId = remember(selectedMapping, target) {
+        selectedMapping?.let {
+            if (target == MessengerTarget.MAX) it.maxChatId else it.tgChatId
+        }?.trim()?.takeIf { it.isNotBlank() }
+    }
     val isTargetInstalled = remember(target) { RelayHelper.isAppInstalled(context, target) }
 
     val conversion = remember(text, direction) {
         if (direction == "TG_TO_MAX") {
             GatewayLogic.convertTelegramToMaxFormatting(text)
         } else {
-            com.example.domain.FormattingConversionResult(text, emptyList())
+            FormattingConversionResult(text, emptyList())
         }
     }
     val splitResult = remember(conversion.converted, direction) {
@@ -81,10 +99,62 @@ fun RelayBridgeSheet(
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            text = "Обычные аккаунты без бота: текст автоматически конвертируется и делится по лимитам платформы. Содержимое нигде не сохраняется.",
+            text = "Выберите связку чатов для быстрого перехода в нужную группу или канал. Текст не сохраняется в базе.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        if (activeMappings.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Связка чатов",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = selectedMapping == null,
+                            onClick = { selectedMappingId = null },
+                            label = { Text("Без связки") },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("relay_mapping_none")
+                        )
+                    }
+                    items(activeMappings, key = { it.id }) { mapping ->
+                        FilterChip(
+                            selected = selectedMappingId == mapping.id,
+                            onClick = {
+                                selectedMappingId = mapping.id
+                                when (mapping.direction) {
+                                    "MAX_TO_TG" -> direction = "MAX_TO_TG"
+                                    "TG_TO_MAX" -> direction = "TG_TO_MAX"
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.AltRoute,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(mapping.title, maxLines = 1) },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("relay_mapping_${mapping.id}")
+                        )
+                    }
+                }
+                if (selectedMapping != null && targetChatId != null) {
+                    StatusPill(
+                        text = "Цель: ${target.title} · $targetChatId",
+                        tone = if (target == MessengerTarget.MAX) BadgeTone.PRIMARY else BadgeTone.SUCCESS,
+                        dot = true
+                    )
+                }
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -163,7 +233,7 @@ fun RelayBridgeSheet(
                     tone = BadgeTone.PRIMARY
                 )
                 StatusPill(
-                    text = if (isTargetInstalled) "${target.title} найден" else "Через меню Поделиться",
+                    text = if (isTargetInstalled) "${target.title} найден" else "Через Поделиться",
                     tone = if (isTargetInstalled) BadgeTone.SUCCESS else BadgeTone.NEUTRAL
                 )
             }
@@ -178,8 +248,38 @@ fun RelayBridgeSheet(
             )
         }
 
-        if (splitResult.parts.size == 1) {
-            Button(
+        // Primary quick action: copy prepared text and jump straight into target web chat
+        Button(
+            onClick = {
+                val prepared = splitResult.parts.firstOrNull() ?: text
+                if (prepared.isNotBlank()) {
+                    RelayHelper.copyToClipboard(context, "TG-MAX", prepared)
+                    onRelaySent(direction, prepared.length, splitResult.parts.size.coerceAtLeast(1))
+                }
+                onOpenTargetWeb(target, targetChatId)
+                onClose()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("relay_open_web_chat_button")
+        ) {
+            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = when {
+                    selectedMapping != null && text.isNotBlank() ->
+                        "Скопировать и открыть в ${target.title}"
+                    selectedMapping != null ->
+                        "Открыть «${selectedMapping.title}» в ${target.title}"
+                    else -> "Скопировать и открыть ${target.title} Web"
+                },
+                maxLines = 1
+            )
+        }
+
+        if (splitResult.parts.size == 1 && text.isNotBlank()) {
+            FilledTonalButton(
                 onClick = {
                     val sent = RelayHelper.shareTextToTarget(context, splitResult.parts.first(), target)
                     if (sent) {
@@ -193,7 +293,7 @@ fun RelayBridgeSheet(
             ) {
                 Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Отправить в ${target.title}")
+                Text("Поделиться в приложение ${target.title}")
             }
         } else if (splitResult.parts.size > 1) {
             splitResult.parts.forEachIndexed { idx, part ->
@@ -242,33 +342,13 @@ fun RelayBridgeSheet(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        OutlinedButton(
+            onClick = onClose,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
         ) {
-            OutlinedButton(
-                onClick = {
-                    val prepared = splitResult.parts.firstOrNull() ?: text
-                    if (prepared.isNotBlank()) {
-                        RelayHelper.copyToClipboard(context, "MAX-TG", prepared)
-                    }
-                    onOpenTargetWeb(target)
-                    onClose()
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-            ) {
-                Text("Копир. и ${target.title} Web")
-            }
-            OutlinedButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .weight(0.55f)
-                    .height(48.dp)
-            ) {
-                Text("Закрыть")
-            }
+            Text("Закрыть")
         }
     }
 }
