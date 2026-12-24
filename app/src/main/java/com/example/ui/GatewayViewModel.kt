@@ -418,6 +418,8 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         if (isManual) {
             _snackbar.value = if (discovered.isNotEmpty()) {
                 "Сохранено чатов ${target.title}: ${discovered.size} (без текстов сообщений)"
+            } else if (target == MessengerTarget.MAX) {
+                "Откройте нужный чат прямо в MAX Web — его ID и название сохранятся автоматически из адреса и заголовка (или введите ID вручную в «Связках»)."
             } else {
                 "Чаты ${target.title} пока не обнаружены. Откройте список чатов и прокрутите его вниз."
             }

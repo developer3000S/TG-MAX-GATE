@@ -124,7 +124,7 @@ object RelayHelper {
                 when {
                     hint.startsWith("https://") && hint.contains("max.ru") -> hint
                     cleanId.startsWith("https://") && cleanId.contains("max.ru") -> cleanId
-                    else -> "https://web.max.ru/chat/$cleanId"
+                    else -> "https://web.max.ru/$cleanId"
                 }
             }
         }
