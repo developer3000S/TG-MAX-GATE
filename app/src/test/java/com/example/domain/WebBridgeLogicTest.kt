@@ -63,8 +63,10 @@ class WebBridgeLogicTest {
         val key = WebBridgeLogic.antiEchoKey(dir, chatId, text)
         map[key] = t0
 
-        // Duplicate detected immediately
+        // Duplicate detected immediately (including URL / prefix variants of same chatId)
         assertTrue(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 1_000L))
+        assertTrue(WebBridgeLogic.isEcho(map, dir, "1234", text, t0 + 1_000L))
+        assertTrue(WebBridgeLogic.isEcho(map, dir, "https://web.max.ru/-1001234", text, t0 + 1_000L))
         // Duplicate detected near boundary (89 seconds)
         assertTrue(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 89_000L))
         // Not an echo after 91 seconds (TTL 90s expired)

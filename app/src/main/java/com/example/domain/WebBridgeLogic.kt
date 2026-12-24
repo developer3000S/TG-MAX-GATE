@@ -25,8 +25,12 @@ object WebBridgeLogic {
         return raw.trim()
             .removePrefix("#")
             .removePrefix("@")
+            .removePrefix("https://web.max.ru/chat/")
+            .removePrefix("http://web.max.ru/chat/")
             .removePrefix("https://web.max.ru/")
             .removePrefix("http://web.max.ru/")
+            .removePrefix("https://max.ru/")
+            .removePrefix("http://max.ru/")
             .removePrefix("https://t.me/")
             .removePrefix("http://t.me/")
             .removePrefix("t.me/")
@@ -64,8 +68,12 @@ object WebBridgeLogic {
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
-    fun antiEchoKey(direction: String, chatId: String, text: String): String =
-        "$direction:${normalizeChatId(chatId)}:${textHash(text)}"
+    fun antiEchoKey(direction: String, chatId: String, text: String): String {
+        val can = canonicalId(chatId)
+        val num = can.removePrefix("-100").removePrefix("-")
+        val keyId = if (num.isNotEmpty() && num.all { it.isDigit() }) num else can
+        return "$direction:$keyId:${textHash(text)}"
+    }
 
     fun isEcho(
         antiEchoMap: Map<String, Long>,

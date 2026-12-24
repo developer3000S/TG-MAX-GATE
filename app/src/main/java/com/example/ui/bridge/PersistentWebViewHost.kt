@@ -68,6 +68,11 @@ fun PersistentWebViewHost(
         },
         update = { host ->
             host.interactive = isSessionsTabVisible
+            host.descendantFocusability = if (isSessionsTabVisible) {
+                ViewGroup.FOCUS_AFTER_DESCENDANTS
+            } else {
+                ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            }
             host.alpha = if (isSessionsTabVisible) 1f else 0f
             host.importantForAccessibility = if (isSessionsTabVisible) {
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -181,7 +186,9 @@ private fun attachToSingleLayer(container: FrameLayout, wv: WebView?) {
 private fun styleWebViewSlot(wv: WebView, visible: Boolean) {
     if (wv.visibility != View.VISIBLE) wv.visibility = View.VISIBLE
     wv.alpha = if (visible) 1f else 0f
-    wv.isEnabled = visible
+    // Keep enabled=true so background DOM injection (execCommand/focus/click) works when covered;
+    // TouchGateFrameLayout prevents accidental touch or focus stealing when hidden.
+    wv.isEnabled = true
     wv.isFocusable = visible
     wv.isFocusableInTouchMode = visible
     wv.importantForAccessibility = if (visible) {
