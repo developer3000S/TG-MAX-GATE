@@ -20,10 +20,33 @@ object WebBridgeLogic {
     fun normalizeChatId(raw: String?): String =
         raw.orEmpty().trim().removePrefix("#").lowercase()
 
+    fun canonicalId(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.trim()
+            .removePrefix("#")
+            .removePrefix("@")
+            .removePrefix("https://web.max.ru/")
+            .removePrefix("http://web.max.ru/")
+            .removePrefix("https://t.me/")
+            .removePrefix("http://t.me/")
+            .removePrefix("t.me/")
+            .trim('/')
+            .lowercase()
+    }
+
     fun idsMatch(a: String?, b: String?): Boolean {
         val na = normalizeChatId(a)
         val nb = normalizeChatId(b)
-        return na.isNotEmpty() && na == nb
+        if (na.isNotEmpty() && na == nb) return true
+        val ca = canonicalId(a)
+        val cb = canonicalId(b)
+        if (ca.isNotEmpty() && ca == cb) return true
+        val numA = ca.removePrefix("-100").removePrefix("-")
+        val numB = cb.removePrefix("-100").removePrefix("-")
+        if (numA.isNotEmpty() && numA == numB && numA.all { it.isDigit() }) {
+            return true
+        }
+        return false
     }
 
     /**

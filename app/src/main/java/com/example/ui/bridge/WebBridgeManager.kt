@@ -236,13 +236,24 @@ class WebBridgeManager(
                     try {
                       if (!window.__maxWsHooked) { ${MAX_WS_META_HOOK_JS} }
                       window.__maxAutoBridgeEnabled = ${if (enabled) "true" else "false"};
+                      function addKey(target, raw) {
+                        if (!raw) return;
+                        var s = String(raw).trim();
+                        if (!s) return;
+                        target[s] = 1;
+                        var clean = s.replace(/^[#@/-]+/, '').replace(/^https?:\/\/web\.max\.ru\//, '');
+                        if (clean) {
+                          target[clean] = 1;
+                          target['-' + clean] = 1;
+                        }
+                      }
                       var map = {};
                       var arr = $arrJson;
-                      for (var i = 0; i < arr.length; i++) map[String(arr[i])] = 1;
+                      for (var i = 0; i < arr.length; i++) addKey(map, arr[i]);
                       window.__maxWatchedChatIds = map;
                       var hmap = {};
                       var harr = $histJson;
-                      for (var j = 0; j < harr.length; j++) hmap[String(harr[j])] = 1;
+                      for (var j = 0; j < harr.length; j++) addKey(hmap, harr[j]);
                       window.__maxHistoryWatchIds = hmap;
                     } catch (e) {}
                 """.trimIndent()
@@ -811,7 +822,7 @@ class WebBridgeManager(
             // Register anti-echo hash BEFORE injecting so immediate WS/DOM echoes are dropped
             recordAntiEcho(reverseDir, destChatId, part)
             lastResult = if (target == MessengerTarget.MAX) {
-                sendMaxWsText(destChatId, part)
+                sendMaxText(destChatId, part)
             } else {
                 sendTelegramDomText(destChatId, part)
             }
@@ -906,6 +917,10 @@ class WebBridgeManager(
                 var h=String(location.hash||'');
                 var m=h.match(/#(-?\d{4,22}|@[A-Za-z0-9_]{3,})/);
                 var chatId=m?m[1]:'';
+                if(!chatId){
+                  var activeEl=document.querySelector('#MiddleColumn [data-peer-id], .MessageList[data-peer-id], .chat-item.active[data-peer-id], .ListItem.active[data-peer-id], .chat-item.is-selected[data-peer-id]');
+                  if(activeEl) chatId=String(activeEl.getAttribute('data-peer-id')||'').trim();
+                }
                 if(!chatId)return JSON.stringify({chatId:'',items:[]});
                 var root=document.querySelector('#MiddleColumn .MessageList, .MessageList, .messages-container')||document;
                 var nodes=root.querySelectorAll('.Message[data-message-id], .message-list-item[data-message-id]');
@@ -971,6 +986,241 @@ class WebBridgeManager(
         return fresh
     }
 
+    private suspend fun sendMaxText(chatId: String, text: String): DirectSendResult {
+        val wv = maxWebViewInstance
+        if (wv == null || !_state.value.maxAlive || disposed.get()) {
+            return DirectSendResult(false, "MAX Web не запущен", "Откройте вкладку «Сессии» и войдите в MAX")
+        }
+
+        val cleanId = chatId.trim()
+        if (cleanId.isBlank()) {
+            return DirectSendResult(false, "Не указан ID чата MAX", "Заполните ID чата в связке")
+        }
+
+        // 1. Primary Strategy: Try DOM insertion and send (matches Telegram Web's proven reliable approach)
+        val domResult = sendMaxDomText(cleanId, text)
+        if (domResult != null && domResult.ok) {
+            return domResult
+        }
+
+        // 2. Secondary Strategy: Fall back to WebSocket opcode 64 injection if DOM was not accessible
+        val wsResult = sendMaxWsText(cleanId, text)
+        if (wsResult.ok) {
+            return wsResult
+        }
+
+        // Both failed: return the most descriptive message
+        return if (domResult != null && !domResult.detail.contains("не загружен", ignoreCase = true)) {
+            DirectSendResult(
+                false,
+                "Не удалось отправить в MAX",
+                "${domResult.detail}; WS: ${wsResult.detail}"
+            )
+        } else {
+            wsResult
+        }
+    }
+
+    private suspend fun sendMaxDomText(chatId: String, text: String): DirectSendResult? {
+        val wv = maxWebViewInstance ?: return null
+        val cleanId = chatId.trim()
+        val canonicalId = WebBridgeLogic.canonicalId(cleanId)
+        val pureNumeric = canonicalId.removePrefix("-100").removePrefix("-")
+        val quotedClean = JSONObject.quote(cleanId)
+        val quotedCanonical = JSONObject.quote(canonicalId)
+        val quotedNumeric = JSONObject.quote(pureNumeric)
+
+        val urlCheckRaw = evaluateJs(
+            wv,
+            "try{JSON.stringify({url:String(location.href||''),path:String(location.pathname||'')});}catch(e){'{}';}"
+        )
+        val urlObj = urlCheckRaw?.let(::decodeJsonObject)
+        val currentUrl = urlObj?.optString("url").orEmpty()
+        val currentPath = urlObj?.optString("path").orEmpty()
+        if (!currentUrl.contains("max.ru", ignoreCase = true)) {
+            return DirectSendResult(false, "MAX Web не загружен", "Войдите в MAX Web во вкладке «Сессии»")
+        }
+
+        val alreadyOnChat = (pureNumeric.isNotBlank() && currentPath.contains(pureNumeric)) ||
+            (canonicalId.isNotBlank() && currentPath.contains(canonicalId))
+        if (!alreadyOnChat && pureNumeric.isNotBlank()) {
+            evaluateJs(
+                wv,
+                """
+                (function(){
+                  try {
+                    var cid = $quotedClean;
+                    var can = $quotedCanonical;
+                    var num = $quotedNumeric;
+                    var selector = 'a[href*="/' + num + '"], a[href*="/' + can + '"], [data-chat-id*="' + num + '"], [data-id*="' + num + '"]';
+                    var link = document.querySelector(selector);
+                    if (link) { link.click(); return 'CLICKED'; }
+                    if (location.pathname.indexOf(num) < 0) {
+                      try {
+                        history.pushState({}, '', '/' + num);
+                        window.dispatchEvent(new PopStateEvent('popstate'));
+                        return 'PUSH';
+                      } catch(e) {}
+                    }
+                    return 'NOOP';
+                  } catch(e) { return 'ERR'; }
+                })();
+                """.trimIndent()
+            )
+            delay(650)
+        }
+
+        val quotedText = JSONObject.quote(text)
+        var inserted = false
+
+        for (attempt in 0 until 5) {
+            val insertRaw = evaluateJs(
+                wv,
+                """
+                (function(){
+                  try {
+                    var selectors = [
+                      '#editable-message-text',
+                      '[contenteditable="true"]:not([placeholder*="Поиск" i]):not([placeholder*="Search" i]):not([aria-label*="Поиск" i]):not([aria-label*="Search" i])',
+                      'textarea:not([placeholder*="Поиск" i]):not([placeholder*="Search" i]):not([aria-label*="Поиск" i])',
+                      '[role="textbox"]:not([placeholder*="Поиск" i]):not([placeholder*="Search" i])',
+                      'div[data-placeholder*="Сообщение" i]',
+                      'div[placeholder*="Сообщение" i]',
+                      'div[data-placeholder*="Message" i]',
+                      '.input-message-input',
+                      '.DraftEditor-editorContainer [contenteditable="true"]',
+                      '.chat-input [contenteditable="true"]',
+                      '.chat-input textarea',
+                      'footer [contenteditable="true"]',
+                      'footer textarea'
+                    ];
+                    var input = null;
+                    for (var s = 0; s < selectors.length; s++) {
+                      var candidate = document.querySelector(selectors[s]);
+                      if (candidate && candidate.offsetParent !== null) {
+                        input = candidate;
+                        break;
+                      }
+                    }
+                    if (!input) {
+                      var all = document.querySelectorAll('[contenteditable="true"], textarea');
+                      for (var i = 0; i < all.length; i++) {
+                        var el = all[i];
+                        var ph = (el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || el.getAttribute('aria-label') || '').toLowerCase();
+                        if (ph.indexOf('поиск') < 0 && ph.indexOf('search') < 0 && el.offsetParent !== null) {
+                          input = el;
+                          break;
+                        }
+                      }
+                    }
+                    if (!input) return JSON.stringify({ ok: false, reason: 'NO_INPUT' });
+
+                    input.focus();
+                    try {
+                      document.execCommand('selectAll', false, null);
+                      document.execCommand('delete', false, null);
+                    } catch(e) {}
+
+                    var txt = $quotedText;
+                    var ok = false;
+                    try { ok = document.execCommand('insertText', false, txt); } catch(e) {}
+
+                    if (!ok || !input.textContent || input.textContent.trim() === '') {
+                      if ('value' in input) {
+                        input.value = txt;
+                      } else {
+                        input.textContent = txt;
+                        input.innerText = txt;
+                      }
+                      try {
+                        input.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: txt }));
+                      } catch(e) {
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                      }
+                      try { input.dispatchEvent(new Event('change', { bubbles: true })); } catch(e) {}
+                    }
+                    return JSON.stringify({ ok: true });
+                  } catch(e) {
+                    return JSON.stringify({ ok: false, reason: String(e || 'ERR') });
+                  }
+                })();
+                """.trimIndent()
+            )
+            if (insertRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true) {
+                inserted = true
+                break
+            }
+            delay(450)
+        }
+
+        if (!inserted) {
+            return null // Allow WebSocket fallback
+        }
+
+        delay(180)
+        val clickRaw = evaluateJs(
+            wv,
+            """
+            (function(){
+              try {
+                var btnSelectors = [
+                  'button[aria-label*="Отправить" i]',
+                  'button[aria-label*="Send" i]',
+                  'button[title*="Отправить" i]',
+                  'button[title*="Send" i]',
+                  'button.send',
+                  'button.btn-send',
+                  'button.chat-input__send',
+                  'button.send-button',
+                  'button[type="submit"]',
+                  '.chat-input button:last-of-type',
+                  'footer button:last-of-type'
+                ];
+                var btn = null;
+                for (var b = 0; b < btnSelectors.length; b++) {
+                  var candidate = document.querySelector(btnSelectors[b]);
+                  if (candidate && !candidate.disabled && candidate.offsetParent !== null) {
+                    btn = candidate;
+                    break;
+                  }
+                }
+                if (btn) {
+                  btn.click();
+                  return JSON.stringify({ ok: true, via: 'CLICK' });
+                }
+
+                var inputSelectors = [
+                  '#editable-message-text',
+                  '[contenteditable="true"]:not([placeholder*="Поиск" i])',
+                  'textarea:not([placeholder*="Поиск" i])',
+                  '[role="textbox"]:not([placeholder*="Поиск" i])'
+                ];
+                var input = null;
+                for (var s = 0; s < inputSelectors.length; s++) {
+                  var el = document.querySelector(inputSelectors[s]);
+                  if (el) { input = el; break; }
+                }
+                if (input) {
+                  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                  input.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                  input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                  return JSON.stringify({ ok: true, via: 'ENTER' });
+                }
+                return JSON.stringify({ ok: false, reason: 'NO_SEND_BTN' });
+              } catch(e) {
+                return JSON.stringify({ ok: false, reason: String(e || 'ERR') });
+              }
+            })();
+            """.trimIndent()
+        )
+        val ok = clickRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true
+        return if (ok) {
+            DirectSendResult(true, "Отправлено в MAX Web", "chat_id $cleanId (${text.length} симв.)")
+        } else {
+            null // Fallback to WebSocket
+        }
+    }
+
     private suspend fun sendMaxWsText(chatId: String, text: String): DirectSendResult {
         val wv = maxWebViewInstance
         if (wv == null || !_state.value.maxAlive || disposed.get()) {
@@ -1001,7 +1251,7 @@ class WebBridgeManager(
             DirectSendResult(true, "Отправлено в MAX Web", "chat_id $chatId (${text.length} симв.)")
         } else {
             val human = when (reason) {
-                "NO_SOCKET" -> "WebSocket MAX ещё не подключён — откройте MAX Web"
+                "NO_SOCKET" -> "WebSocket MAX ещё не подключён — откройте MAX Web во вкладке «Сессии»"
                 "BAD_CHAT_ID" -> "Некорректный ID чата MAX ($chatId)"
                 "NO_HOOK" -> "Перезагрузите MAX Web во вкладке «Сессии»"
                 else -> reason.ifBlank { "Ошибка отправки" }
@@ -1016,7 +1266,11 @@ class WebBridgeManager(
             return DirectSendResult(false, "Telegram Web не запущен", "Откройте вкладку «Сессии» и войдите в Telegram")
         }
         val cleanId = chatId.trim()
+        val canonicalId = WebBridgeLogic.canonicalId(cleanId)
+        val pureId = canonicalId.removePrefix("-100").removePrefix("-")
         val quotedId = JSONObject.quote(cleanId)
+        val quotedCanonical = JSONObject.quote(canonicalId)
+        val quotedPure = JSONObject.quote(pureId)
         val checkHashRaw = evaluateJs(
             wv,
             "try{JSON.stringify({url:String(location.href||''),hash:String(location.hash||'')});}catch(e){'{}';}"
@@ -1034,7 +1288,9 @@ class WebBridgeManager(
                 (function(){
                   try{
                     var id=$quotedId;
-                    var el=document.querySelector('[data-peer-id="'+id+'"], a[href="#'+id+'"]');
+                    var can=$quotedCanonical;
+                    var pure=$quotedPure;
+                    var el=document.querySelector('[data-peer-id="'+id+'"], [data-peer-id="'+can+'"], [data-peer-id="'+pure+'"], a[href="#'+id+'"], a[href="#'+can+'"], a[href="#'+pure+'"]');
                     if(el){el.click();return 'CLICKED';}
                     location.hash='#'+id;
                     try{window.dispatchEvent(new HashChangeEvent('hashchange'));}catch(e){}
@@ -1214,6 +1470,9 @@ class WebBridgeManager(
                 builtInZoomControls = true
                 displayZoomControls = false
                 cacheMode = WebSettings.LOAD_DEFAULT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    safeBrowsingEnabled = false
+                }
                 userAgentString = if (desktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
             }
             CookieManager.getInstance().setAcceptCookie(true)
@@ -1746,9 +2005,10 @@ class WebBridgeManager(
                 window.__maxWsSawFrame = false;
                 window.__maxWsAuthed = false;
                 window.__maxActiveWs = null;
+                window.__maxSockets = window.__maxSockets || [];
                 window.__maxSelfId = null;
                 window.__maxSeq = 1;
-                window.__maxInjectedSeq = 100000;
+                window.__maxVer = 11;
                 window.__maxAutoBridgeEnabled = true;
                 window.__maxWatchedChatIds = window.__maxWatchedChatIds || {};
                 window.__maxHistoryWatchIds = window.__maxHistoryWatchIds || {};
@@ -1760,8 +2020,22 @@ class WebBridgeManager(
                 window.__maxSentCids = window.__maxSentCids || {};
                 window.__maxSentCidOrder = window.__maxSentCidOrder || [];
 
+                function getActiveWs() {
+                  if (window.__maxActiveWs && window.__maxActiveWs.readyState === 1) return window.__maxActiveWs;
+                  if (window.__maxSockets) {
+                    for (var i = window.__maxSockets.length - 1; i >= 0; i--) {
+                      var s = window.__maxSockets[i];
+                      if (s && s.readyState === 1) {
+                        window.__maxActiveWs = s;
+                        return s;
+                      }
+                    }
+                  }
+                  return null;
+                }
+
                 window.__maxBridgeDiag = function() {
-                  var ws = window.__maxActiveWs;
+                  var ws = getActiveWs();
                   return {
                     hooked: !!window.__maxWsHooked,
                     open: !!(ws && ws.readyState === 1),
@@ -1786,21 +2060,24 @@ class WebBridgeManager(
 
                 window.__maxSendText = function(chatIdStr, text, cid) {
                   try {
-                    var ws = window.__maxActiveWs;
+                    var ws = getActiveWs();
                     if (!ws || ws.readyState !== 1) return { ok: false, reason: 'NO_SOCKET' };
-                    var numChatId = Number(chatIdStr);
-                    if (!isFinite(numChatId)) return { ok: false, reason: 'BAD_CHAT_ID' };
-                    var seq = Math.max(window.__maxSeq + 100000, window.__maxInjectedSeq + 1);
-                    window.__maxInjectedSeq = seq;
+                    var cleanStr = String(chatIdStr || '').trim().replace(/^#/, '');
+                    var numChatId = Number(cleanStr);
+                    var targetChatId = isFinite(numChatId) ? Math.floor(numChatId) : cleanStr;
+
+                    window.__maxSeq = (window.__maxSeq || 0) + 1;
+                    var seq = window.__maxSeq;
                     var finalCid = Number(cid) || Date.now();
                     recordSentCid(finalCid);
+                    var ver = window.__maxVer || 11;
                     var frame = JSON.stringify({
-                      ver: 11,
+                      ver: ver,
                       cmd: 0,
                       seq: seq,
                       opcode: 64,
                       payload: {
-                        chatId: numChatId,
+                        chatId: targetChatId,
                         message: {
                           text: String(text || ''),
                           cid: finalCid,
@@ -1952,7 +2229,15 @@ class WebBridgeManager(
                     var m = p.message;
                     if (chatId && m && typeof m === 'object') {
                       bufferHistoryMsg(chatId, m);
-                      if (window.__maxAutoBridgeEnabled && window.__maxWatchedChatIds[chatId]) {
+                      var cleanCid = chatId.replace(/^[#@/-]+/, '');
+                      var isWatched = !!(
+                        window.__maxWatchedChatIds && (
+                          window.__maxWatchedChatIds[chatId] ||
+                          window.__maxWatchedChatIds[cleanCid] ||
+                          window.__maxWatchedChatIds['-' + cleanCid]
+                        )
+                      );
+                      if (window.__maxAutoBridgeEnabled && isWatched) {
                         var mcid = (m.cid !== undefined && m.cid !== null) ? String(m.cid) : '';
                         if (mcid && window.__maxSentCids[mcid]) return;
                         var mid = (m.id !== undefined && m.id !== null) ? String(m.id) : mcid;
@@ -2004,11 +2289,18 @@ class WebBridgeManager(
                 }
 
                 function bindSocket(ws, urlHint) {
-                  if (!ws || ws.__maxBridgeBound) return;
+                  if (!ws) return;
+                  if (!window.__maxSockets) window.__maxSockets = [];
+                  if (window.__maxSockets.indexOf(ws) < 0) {
+                    window.__maxSockets.push(ws);
+                  }
+                  if (ws.__maxBridgeBound) return;
                   var u = String(urlHint || ws.url || '').toLowerCase();
                   if (u && u.indexOf('oneme.ru') < 0 && u.indexOf('max.ru') < 0) return;
                   ws.__maxBridgeBound = true;
-                  window.__maxActiveWs = ws;
+                  if (ws.readyState === 1) {
+                    window.__maxActiveWs = ws;
+                  }
                   ws.addEventListener('open', function() {
                     window.__maxActiveWs = ws;
                   });
@@ -2023,11 +2315,14 @@ class WebBridgeManager(
                   var patchedSend = function(data) {
                     try {
                       bindSocket(this, this.url);
+                      window.__maxActiveWs = this;
                       if (typeof data === 'string' && data.length < 4096) {
+                        var vm = data.match(/"ver"\s*:\s*(\d+)/);
+                        if (vm) window.__maxVer = parseInt(vm[1], 10);
                         var sm = data.match(/"seq"\s*:\s*(\d+)/);
                         if (sm) {
                           var nseq = parseInt(sm[1], 10);
-                          if (nseq > window.__maxSeq && nseq < 100000) window.__maxSeq = nseq;
+                          if (nseq > (window.__maxSeq || 0)) window.__maxSeq = nseq;
                         }
                       }
                     } catch (e) {}

@@ -38,6 +38,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching {
+            val appWebviewDir = java.io.File(applicationInfo.dataDir, "app_webview")
+            val seedFile = java.io.File(appWebviewDir, "variations_seed")
+            if (seedFile.exists() && seedFile.length() == 0L) {
+                seedFile.delete()
+            }
+            val seedNewFile = java.io.File(appWebviewDir, "variations_seed_new")
+            if (seedNewFile.exists() && seedNewFile.length() == 0L) {
+                seedNewFile.delete()
+            }
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
