@@ -1,0 +1,6 @@
+{
+  "name": "TG-MAX Шлюз",
+  "description": "Консоль управления и безопасности двустороннего шлюза Telegram ↔ MAX (Bot API, Ревизия 3.0)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">TG-MAX Шлюз</string>
+    <string name="nav_dashboard">Обзор</string>
+    <string name="nav_sessions">Сессии</string>
+    <string name="nav_mappings">Связки</string>
+    <string name="nav_dlq">DLQ</string>
+    <string name="nav_security">Защита</string>
+    <string name="nav_audit">Аудит</string>
+</resources>
