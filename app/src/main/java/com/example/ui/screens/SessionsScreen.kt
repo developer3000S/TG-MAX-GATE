@@ -189,6 +189,12 @@ fun SessionsScreen(
     var maxRecreateKey by remember { mutableIntStateOf(0) }
     var tgRecreateKey by remember { mutableIntStateOf(0) }
     val isDisposed = remember { AtomicBoolean(false) }
+    DisposableEffect(Unit) {
+        onDispose {
+            isDisposed.set(true)
+            CookieManager.getInstance().flush()
+        }
+    }
 
     LaunchedEffect(activeTarget, splitMode) {
         if (activeTarget == MessengerTarget.MAX || splitMode) maxCreated = true
@@ -463,13 +469,6 @@ fun SessionsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            isDisposed.set(true)
-            CookieManager.getInstance().flush()
         }
     }
 
@@ -1163,6 +1162,7 @@ private fun disposeMessengerWebView(wv: WebView) {
     (wv.parent as? ViewGroup)?.removeView(wv)
     runCatching { wv.webChromeClient = null }
     runCatching { wv.stopLoading() }
+    runCatching { wv.onPause() }
     runCatching { wv.removeAllViews() }
     runCatching { wv.destroy() }
 }
@@ -1284,9 +1284,6 @@ private fun createSecureMessengerWebView(
                 super.onPageFinished(view, url)
                 if (!url.isNullOrBlank()) {
                     onUrlChanged(url)
-                    if (url.contains("max.ru", ignoreCase = true)) {
-                        runCatching { view?.evaluateJavascript(MAX_WS_META_HOOK_JS, null) }
-                    }
                 }
                 onCommitted()
                 CookieManager.getInstance().flush()
@@ -1389,6 +1386,7 @@ private val MAX_WS_META_HOOK_JS = """
         window.__maxWsHooked = true;
         window.__maxMetaChats = window.__maxMetaChats || {};
         window.__maxContactNames = window.__maxContactNames || {};
+        window.__maxContactCount = window.__maxContactCount || 0;
         window.__maxMetaCount = window.__maxMetaCount || 0;
         window.__maxWsSawFrame = false;
         window.__maxWsAuthed = false;
@@ -1414,10 +1412,11 @@ private val MAX_WS_META_HOOK_JS = """
           if (!c || c.id === undefined || c.id === null) return;
           var nm = safeName(c);
           if (!nm) return;
-          var keys = Object.keys(window.__maxContactNames);
-          if (keys.length < 400 || window.__maxContactNames[String(c.id)]) {
-            window.__maxContactNames[String(c.id)] = nm;
-          }
+          var cid = String(c.id);
+          var existed = !!window.__maxContactNames[cid];
+          if (!existed && window.__maxContactCount >= 400) return;
+          window.__maxContactNames[cid] = nm;
+          if (!existed) window.__maxContactCount++;
         }
 
         function mapMaxType(rawType, id) {
@@ -1468,13 +1467,16 @@ private val MAX_WS_META_HOOK_JS = """
         }
 
         function inspectFrame(data) {
-          if (typeof data !== 'string' || data.length === 0 || data.length > 3500000) return;
+          if (typeof data !== 'string' || data.length === 0 || data.length > 1500000) return;
+          // Skip message history responses (opcode 49) and unrelated frames before JSON.parse
+          if (data.indexOf('"opcode":49') >= 0 || data.indexOf('"opcode": 49') >= 0) return;
           if (data.indexOf('"chats"') < 0 && data.indexOf('"chat"') < 0 && data.indexOf('"contacts"') < 0 && data.indexOf('"opcode":19') < 0 && data.indexOf('"opcode": 19') < 0) {
             return;
           }
           var msg = null;
           try { msg = JSON.parse(data); } catch (e) { return; }
           if (!msg || typeof msg !== 'object') return;
+          if (msg.cmd !== 1 && msg.cmd !== 0) return;
           window.__maxWsSawFrame = true;
           var op = msg.opcode;
           var p = msg.payload;
