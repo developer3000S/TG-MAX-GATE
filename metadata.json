@@ -1,6 +1,6 @@
 {
   "name": "TG-MAX Шлюз",
-  "description": "Консоль управления и безопасности двустороннего шлюза Telegram ↔ MAX (Bot API, Ревизия 3.0)",
+  "description": "Локальный автоматический мост дублирования сообщений между MAX Web и Telegram Web внутри устройства (без VPS и Bot Token)",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

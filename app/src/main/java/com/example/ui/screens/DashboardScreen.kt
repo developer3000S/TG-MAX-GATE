@@ -34,7 +34,6 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.VerifiedUser
-import androidx.compose.material.icons.outlined.Webhook
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -277,7 +276,7 @@ fun DashboardScreen(
 
         item {
             SectionHeader(
-                title = "Готовность к production (Рев. 3.0)",
+                title = "Готовность локального моста",
                 actionLabel = "Открыть",
                 onAction = onOpenSecurity
             )

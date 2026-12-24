@@ -399,7 +399,7 @@ private fun FallbackMatrixTab(
         item {
             InfoBanner(
                 icon = Icons.Outlined.SwapHoriz,
-                title = "Контракт деградации (Рев. 2.0 §4 + Рев. 3.0 §3.5)",
+                title = "Контракт деградации и конвертации",
                 body = "Нажмите на карточку, чтобы переключить политику: PROXY → FALLBACK → BLOCK. Изменение логируется в аудит.",
                 tone = BadgeTone.PRIMARY
             )

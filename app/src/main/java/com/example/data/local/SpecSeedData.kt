@@ -1,13 +1,13 @@
 package com.example.data.local
 
 /**
- * Exact specification reference data extracted from Rev 2.0 & Rev 3.0.
+ * Reference data for the on-device MAX Web <-> Telegram Web bridge (Zero-History).
  * Zero fake chat histories or simulated user messages.
  */
 object SpecSeedData {
 
     val egressRules: List<EgressRuleEntity> = listOf(
-        // ALLOWLIST (Rev 3.0 §3.3)
+        // ALLOWLIST
         EgressRuleEntity(
             pattern = "web.max.ru",
             port = "443/tcp",
@@ -41,15 +41,15 @@ object SpecSeedData {
         EgressRuleEntity(
             pattern = "*.max.ru",
             port = "443/tcp",
-            purpose = "Поддомены платформы MAX (проверка CDN upload на этапе 3.5)",
+            purpose = "Поддомены платформы MAX (опционально для CDN)",
             ruleType = "ALLOW",
             isEnabled = false
         ),
-        // EXPLICIT BLOCKLIST (Rev 3.0 §3.3)
+        // EXPLICIT BLOCKLIST
         EgressRuleEntity(
             pattern = "tracker-api.vk-analytics.ru",
             port = "any",
-            purpose = "Аналитика VK (запрещена для серверного шлюза)",
+            purpose = "Аналитика VK (заблокирована политикой Zero-Telemetry)",
             ruleType = "BLOCK"
         ),
         EgressRuleEntity(
@@ -130,7 +130,7 @@ object SpecSeedData {
         FallbackPolicyEntity(
             messageType = "Видео-кружки",
             tgToMaxRule = "Конвертация в обычный видеофайл",
-            maxToTgRule = "Отправка как обычное видео (кружок ботом не поддерживается)",
+            maxToTgRule = "Отправка как обычное видео через веб-клиент",
             mode = "FALLBACK",
             isLossy = true
         ),
@@ -206,8 +206,8 @@ object SpecSeedData {
         ChecklistItemEntity("sec_2", "SECURITY", "Лимит исходящих ≤ 20 rps для защиты от флуд-блокировок", "Локально"),
         ChecklistItemEntity("sec_5", "SECURITY", "Нет внешних VPS-серверов, Telegram Bot Token и MAX Bot API", "Локально"),
         ChecklistItemEntity("sec_6", "SECURITY", "Защита от эхо-петли (cid + SHA-256 префикс, TTL 90 с) активна", "Автомост"),
-        ChecklistItemEntity("egr_1", "EGRESS", "Deny-by-default egress-фильтр активен для всех доменов", "Рев. 3.0 §3.3"),
-        ChecklistItemEntity("egr_2", "EGRESS", "Домены телеметрии (vk-analytics, rustore, apptracer, fcm) заблокированы", "Рев. 3.0 §6.2"),
+        ChecklistItemEntity("egr_1", "EGRESS", "Deny-by-default egress-фильтр активен для всех доменов", "Egress"),
+        ChecklistItemEntity("egr_2", "EGRESS", "Домены телеметрии (vk-analytics, rustore, apptracer, fcm) заблокированы", "Egress"),
         ChecklistItemEntity("prv_1", "PRIVACY", "Тела сообщений не пишутся в базу — только хэш и длина в аудите", "Zero-History"),
         ChecklistItemEntity("prv_3", "PRIVACY", "Режим «Не выключать экран» включён при длительном дежурстве моста", "Настройки")
     )
