@@ -57,8 +57,11 @@ fun HistorySyncSheet(
     initialDirection: String,
     initialLimit: Int,
     initialText: String,
+    initialCaptureHint: String? = null,
+    sourceReady: Boolean = false,
     isSendingDirect: Boolean = false,
     directSendStatus: String? = null,
+    onCaptureNow: ((target: MessengerTarget, chatId: String, limit: Int, onResult: (String, String) -> Unit) -> Unit)? = null,
     onOpenSourceChat: (target: MessengerTarget, chatId: String, direction: String, limit: Int) -> Unit,
     onOpenDestinationChat: (target: MessengerTarget, chatId: String) -> Unit,
     onSendDirectPart: ((target: MessengerTarget, chatId: String, text: String, direction: String, limit: Int, totalParts: Int, onDone: (Boolean) -> Unit) -> Unit)? = null,
@@ -77,6 +80,8 @@ fun HistorySyncSheet(
     var direction by remember(mapping.id, defaultDir) { mutableStateOf(defaultDir) }
     var limit by remember(mapping.id, initialLimit) { mutableIntStateOf(if (initialLimit in setOf(20, 50, 100)) initialLimit else 50) }
     var rawText by remember(mapping.id, initialText) { mutableStateOf(initialText) }
+    var captureHint by remember(mapping.id, initialCaptureHint) { mutableStateOf(initialCaptureHint) }
+    var isSendingAll by remember(mapping.id) { mutableStateOf(false) }
     var completedParts by remember(mapping.id, initialText, direction) { mutableStateOf(setOf<Int>()) }
 
     val sourceTarget = if (direction == "TG_TO_MAX") MessengerTarget.TELEGRAM else MessengerTarget.MAX
@@ -136,12 +141,20 @@ fun HistorySyncSheet(
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             StatusPill(text = "MAX: ${mapping.maxChatId}", tone = BadgeTone.PRIMARY)
             StatusPill(text = "TG: ${mapping.tgChatId}", tone = BadgeTone.INFO)
+            StatusPill(
+                text = if (sourceReady) "${sourceTarget.title}: готов" else "${sourceTarget.title}: вход?",
+                tone = if (sourceReady) BadgeTone.SUCCESS else BadgeTone.WARNING,
+                dot = true
+            )
         }
 
-        Text(
-            text = "Заберите видимую историю из веб-сессии и отправьте напрямую через встроенный веб-мост MAX ↔ TG. Тексты не сохраняются в локальной базе.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        InfoBanner(
+            icon = Icons.Outlined.Sync,
+            title = "Как синхронизировать (3 шага)",
+            body = "1) Выберите направление и откройте чат ${sourceTarget.title}. " +
+                "2) Нажмите «Забрать сейчас» (для MAX история берётся из WebSocket, для TG — из открытого чата). " +
+                "3) Отправьте пакеты напрямую в ${destTarget.title}. Тексты не пишутся в базу.",
+            tone = BadgeTone.PRIMARY
         )
 
         Row(
@@ -192,16 +205,48 @@ fun HistorySyncSheet(
             }
         }
 
-        Button(
-            onClick = { onOpenSourceChat(sourceTarget, sourceChatId, direction, limit) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("sync_open_source_button")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Открыть чат ${sourceTarget.title} и забрать историю", maxLines = 1)
+            if (onCaptureNow != null) {
+                Button(
+                    onClick = {
+                        onCaptureNow(sourceTarget, sourceChatId, limit) { text, hint ->
+                            captureHint = hint
+                            if (text.isNotBlank()) rawText = text
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("sync_capture_now_button")
+                ) {
+                    Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Забрать сейчас", maxLines = 1)
+                }
+            }
+            FilledTonalButton(
+                onClick = { onOpenSourceChat(sourceTarget, sourceChatId, direction, limit) },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("sync_open_source_button")
+            ) {
+                Icon(Icons.Outlined.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Открыть ${sourceTarget.title}", maxLines = 1)
+            }
+        }
+
+        if (!captureHint.isNullOrBlank()) {
+            InfoBanner(
+                icon = Icons.Outlined.History,
+                title = "Результат захвата",
+                body = captureHint.orEmpty(),
+                tone = if (rawText.isNotBlank()) BadgeTone.SUCCESS else BadgeTone.WARNING
+            )
         }
 
         if (!directSendStatus.isNullOrBlank()) {
@@ -290,6 +335,55 @@ fun HistorySyncSheet(
                         .fillMaxWidth()
                         .height(4.dp)
                 )
+
+                if (onSendDirectPart != null && doneCount < totalParts) {
+                    Button(
+                        onClick = {
+                            if (isSendingAll || isSendingDirect) return@Button
+                            isSendingAll = true
+                            fun sendNext(index: Int) {
+                                if (index >= totalParts) {
+                                    isSendingAll = false
+                                    return
+                                }
+                                if (index in completedParts) {
+                                    sendNext(index + 1)
+                                    return
+                                }
+                                val part = splitResult.parts[index]
+                                onSendDirectPart(destTarget, destChatId, part, direction, limit, totalParts) { ok ->
+                                    if (ok) {
+                                        completedParts = completedParts + index
+                                        sendNext(index + 1)
+                                    } else {
+                                        isSendingAll = false
+                                    }
+                                }
+                            }
+                            sendNext(0)
+                        },
+                        enabled = !isSendingDirect && !isSendingAll,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("sync_send_all_button")
+                    ) {
+                        if (isSendingAll) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (isSendingAll) "Отправка…" else "Отправить все части (${totalParts - doneCount}) в ${destTarget.title}",
+                            maxLines = 1
+                        )
+                    }
+                }
 
                 splitResult.parts.forEachIndexed { idx, part ->
                     val isDone = idx in completedParts

@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -61,16 +62,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.DiscoveredChat
 import com.example.domain.MessengerTarget
 import com.example.domain.RelayHelper
+import com.example.ui.bridge.HistoryCaptureResult
 import com.example.ui.bridge.WebBridgeManager
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.ChatPickerSheetContent
@@ -94,15 +96,18 @@ fun SessionsScreen(
     onChatsDiscovered: (MessengerTarget, List<DiscoveredChat>, Boolean) -> Unit = { _, _, _ -> },
     onCookiesCleared: () -> Unit = {},
     syncBarTitle: String? = null,
+    syncBarChatId: String = "",
     syncBarLimit: Int = 50,
-    onSyncMessagesCaptured: (String) -> Unit = {},
+    splitMode: Boolean = false,
+    onSplitModeChanged: (Boolean) -> Unit = {},
+    onHeaderHeightPxChanged: (Int) -> Unit = {},
+    onSyncMessagesCaptured: (HistoryCaptureResult) -> Unit = {},
     onDismissSyncBar: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val bridgeState by bridgeManager.state.collectAsStateWithLifecycle()
 
-    var splitMode by remember { mutableStateOf(false) }
     var showSlowHint by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -186,6 +191,11 @@ fun SessionsScreen(
         val canSplit = maxWidth >= 600.dp
 
         Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { onHeaderHeightPxChanged(it.height) }
+            ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -212,7 +222,7 @@ fun SessionsScreen(
                                     val selected = !splitMode && activeTarget == target
                                     Surface(
                                         onClick = {
-                                            splitMode = false
+                                            onSplitModeChanged(false)
                                             onSelectTarget(target)
                                         },
                                         shape = RoundedCornerShape(8.dp),
@@ -313,7 +323,7 @@ fun SessionsScreen(
                                         leadingIcon = { Icon(Icons.Outlined.ViewColumn, contentDescription = null) },
                                         onClick = {
                                             showOverflowMenu = false
-                                            splitMode = !splitMode
+                                            onSplitModeChanged(!splitMode)
                                         }
                                     )
                                 }
@@ -370,7 +380,7 @@ fun SessionsScreen(
                         }
                     }
 
-                    // Compact live bridge status strip
+                    // Compact interactive live bridge status strip
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -378,15 +388,37 @@ fun SessionsScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        StatusPill(
-                            text = if (bridgeState.maxWsConnected) "MAX WS: OK" else "MAX WS: ожид.",
-                            tone = if (bridgeState.maxWsConnected) BadgeTone.SUCCESS else BadgeTone.WARNING,
-                            dot = true
-                        )
-                        StatusPill(
-                            text = if (bridgeState.tgOpenChatId.isNotBlank()) "TG: ${bridgeState.tgOpenChatId}" else "TG: откройте чат",
-                            tone = if (bridgeState.tgOpenChatId.isNotBlank()) BadgeTone.INFO else BadgeTone.NEUTRAL
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clickable {
+                                    onSelectTarget(MessengerTarget.MAX)
+                                    bridgeManager.scanChats(MessengerTarget.MAX, isManual = true)
+                                }
+                                .testTag("session_pill_max_ws")
+                        ) {
+                            StatusPill(
+                                text = when {
+                                    bridgeState.maxWsConnected -> "MAX WS: OK"
+                                    bridgeState.maxWsHooked -> "MAX WS: ожид."
+                                    else -> "MAX WS: ждёт"
+                                },
+                                tone = if (bridgeState.maxWsConnected) BadgeTone.SUCCESS else BadgeTone.WARNING,
+                                dot = true
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clickable {
+                                    onSelectTarget(MessengerTarget.TELEGRAM)
+                                    showChatSwitcher = true
+                                }
+                                .testTag("session_pill_tg_chat")
+                        ) {
+                            StatusPill(
+                                text = if (bridgeState.tgOpenChatId.isNotBlank()) "TG: ${bridgeState.tgOpenChatId}" else "TG: выбрать чат",
+                                tone = if (bridgeState.tgOpenChatId.isNotBlank()) BadgeTone.INFO else BadgeTone.NEUTRAL
+                            )
+                        }
                         Spacer(modifier = Modifier.weight(1f))
                         if (autoRelayEnabled) {
                             StatusPill(
@@ -429,17 +461,24 @@ fun SessionsScreen(
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
-                        Text(
-                            text = "Синхр.: ${syncBarTitle.orEmpty()}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Синхр.: ${syncBarTitle.orEmpty()}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Прокрутите чат к нужным сообщениям и нажмите «Забрать»",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
                         Button(
                             onClick = {
-                                bridgeManager.captureVisibleMessages(activeTarget, syncBarLimit) { text ->
-                                    onSyncMessagesCaptured(text)
+                                bridgeManager.captureVisibleMessages(activeTarget, syncBarLimit, syncBarChatId) { result ->
+                                    onSyncMessagesCaptured(result)
                                 }
                             },
                             modifier = Modifier
@@ -512,31 +551,39 @@ fun SessionsScreen(
                 }
             }
 
+            } // end measured header/sync/error column
+
+            // Transparent slot: PersistentWebViewHost renders the permanently-attached WebViews here
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
             ) {
-                if (canSplit && splitMode) {
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        val mView = bridgeManager.getMaxWebView()
-                        if (mView != null && bridgeState.maxAlive) {
-                            key(bridgeState.maxRecreateKey) {
-                                AndroidView(
-                                    factory = {
-                                        (mView.parent as? ViewGroup)?.removeView(mView)
-                                        mView.visibility = View.VISIBLE
-                                        mView
-                                    },
-                                    modifier = Modifier.weight(1f).fillMaxSize()
-                                )
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier.weight(1f).fillMaxSize(),
-                                contentAlignment = Alignment.Center
+                if (!splitMode && !currentAlive) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Button(
+                                onClick = { bridgeManager.recreateTarget(activeTarget) },
+                                modifier = Modifier.height(48.dp)
                             ) {
+                                Text("Запустить ${activeTarget.title}")
+                            }
+                        }
+                    }
+                } else if (canSplit && splitMode && (!bridgeState.maxAlive || !bridgeState.tgAlive)) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!bridgeState.maxAlive) {
                                 Button(
                                     onClick = { bridgeManager.recreateTarget(MessengerTarget.MAX) },
                                     modifier = Modifier.height(48.dp)
@@ -544,30 +591,7 @@ fun SessionsScreen(
                                     Text("Запустить MAX")
                                 }
                             }
-                        }
-                        Spacer(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.outlineVariant)
-                        )
-                        val tView = bridgeManager.getTgWebView()
-                        if (tView != null && bridgeState.tgAlive) {
-                            key(bridgeState.tgRecreateKey) {
-                                AndroidView(
-                                    factory = {
-                                        (tView.parent as? ViewGroup)?.removeView(tView)
-                                        tView.visibility = View.VISIBLE
-                                        tView
-                                    },
-                                    modifier = Modifier.weight(1f).fillMaxSize()
-                                )
-                            }
-                        } else {
-                            Box(
-                                modifier = Modifier.weight(1f).fillMaxSize(),
-                                contentAlignment = Alignment.Center
-                            ) {
+                            if (!bridgeState.tgAlive) {
                                 Button(
                                     onClick = { bridgeManager.recreateTarget(MessengerTarget.TELEGRAM) },
                                     modifier = Modifier.height(48.dp)
@@ -575,31 +599,6 @@ fun SessionsScreen(
                                     Text("Запустить Telegram")
                                 }
                             }
-                        }
-                    }
-                } else {
-                    val activeKey = if (activeTarget == MessengerTarget.MAX) {
-                        bridgeState.maxRecreateKey
-                    } else {
-                        bridgeState.tgRecreateKey
-                    }
-                    val targetView = currentWebView
-                    if (targetView != null && currentAlive) {
-                        key(activeTarget, activeKey) {
-                            AndroidView(
-                                factory = {
-                                    (targetView.parent as? ViewGroup)?.removeView(targetView)
-                                    targetView.visibility = View.VISIBLE
-                                    runCatching { targetView.onResume() }
-                                    targetView
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                                update = { view ->
-                                    if (view.visibility != View.VISIBLE) {
-                                        view.visibility = View.VISIBLE
-                                    }
-                                }
-                            )
                         }
                     }
                 }

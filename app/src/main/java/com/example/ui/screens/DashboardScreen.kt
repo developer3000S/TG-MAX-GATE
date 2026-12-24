@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.GatewayLogic
+import com.example.domain.WebBridgeLogic
 import com.example.ui.GatewayUiState
 import com.example.ui.bridge.WebBridgeState
 import com.example.ui.components.BadgeTone
@@ -107,6 +108,21 @@ fun DashboardScreen(
                 maxWsConnected = bridgeState.maxWsConnected,
                 relayedCount = bridgeState.relayedCount,
                 onOpenWebMax = { onOpenWebSession(com.example.domain.MessengerTarget.MAX) }
+            )
+        }
+
+        item {
+            QuickStartStepsCard(
+                autoRelayEnabled = state.settings.autoRelayEnabled,
+                maxLoggedIn = state.maxSessionLoggedIn,
+                maxWsConnected = bridgeState.maxWsConnected,
+                tgLoggedIn = state.tgSessionLoggedIn,
+                tgReady = bridgeState.tgCommitted && bridgeState.tgAlive,
+                tgOpenChatId = bridgeState.tgOpenChatId,
+                activeMappingsCount = state.activeMappingsCount,
+                onOpenMax = { onOpenWebSession(com.example.domain.MessengerTarget.MAX) },
+                onOpenTg = { onOpenWebSession(com.example.domain.MessengerTarget.TELEGRAM) },
+                onOpenMappings = onOpenMappings
             )
         }
 
@@ -438,6 +454,151 @@ fun DashboardScreen(
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             SplitterInspectorContent(onClose = { showSplitterSheet = false })
+        }
+    }
+}
+
+@Composable
+private fun QuickStartStepsCard(
+    autoRelayEnabled: Boolean,
+    maxLoggedIn: Boolean,
+    maxWsConnected: Boolean,
+    tgLoggedIn: Boolean,
+    tgReady: Boolean,
+    tgOpenChatId: String,
+    activeMappingsCount: Int,
+    onOpenMax: () -> Unit,
+    onOpenTg: () -> Unit,
+    onOpenMappings: () -> Unit
+) {
+    val hint = remember(autoRelayEnabled, maxWsConnected, tgReady, tgOpenChatId, activeMappingsCount) {
+        WebBridgeLogic.computeBridgeHint(
+            autoRelayEnabled = autoRelayEnabled,
+            maxWsConnected = maxWsConnected,
+            tgReady = tgReady,
+            tgOpenChatId = tgOpenChatId,
+            activeMappingsCount = activeMappingsCount
+        )
+    }
+    val allReady = autoRelayEnabled && maxWsConnected && tgReady && activeMappingsCount > 0
+
+    GlassCard(modifier = Modifier.testTag("dashboard_quick_start_card")) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Как запустить автомост (3 шага)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                StatusPill(
+                    text = if (allReady) "ГОТОВ" else "НАСТРОЙКА",
+                    tone = if (allReady) BadgeTone.SUCCESS else BadgeTone.WARNING,
+                    dot = true
+                )
+            }
+
+            QuickStartStepRow(
+                step = "1",
+                title = "Войти в MAX Web",
+                subtitle = if (maxWsConnected) "WebSocket подключён" else if (maxLoggedIn) "Сессия сохранена — откройте MAX" else "По номеру или QR-коду",
+                done = maxWsConnected || maxLoggedIn,
+                actionLabel = "Открыть",
+                onAction = onOpenMax,
+                tag = "quick_step_max"
+            )
+            QuickStartStepRow(
+                step = "2",
+                title = "Войти в Telegram Web",
+                subtitle = if (tgOpenChatId.isNotBlank()) "Открыт чат $tgOpenChatId" else if (tgLoggedIn) "Для TG → MAX откройте нужный чат" else "По номеру или QR-коду",
+                done = tgLoggedIn,
+                actionLabel = "Открыть",
+                onAction = onOpenTg,
+                tag = "quick_step_tg"
+            )
+            QuickStartStepRow(
+                step = "3",
+                title = "Создать и включить связку",
+                subtitle = if (activeMappingsCount > 0) "Активных связок: $activeMappingsCount" else "Выберите пару чатов MAX и Telegram",
+                done = activeMappingsCount > 0,
+                actionLabel = "Связки",
+                onAction = onOpenMappings,
+                tag = "quick_step_mappings"
+            )
+
+            InfoBanner(
+                icon = Icons.Outlined.Bolt,
+                title = "Статус",
+                body = hint,
+                tone = if (allReady) BadgeTone.SUCCESS else BadgeTone.INFO
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickStartStepRow(
+    step: String,
+    title: String,
+    subtitle: String,
+    done: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+    tag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (done) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.size(28.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (done) {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = "Выполнено",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                } else {
+                    Text(
+                        text = step,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        OutlinedButton(
+            onClick = onAction,
+            modifier = Modifier
+                .height(48.dp)
+                .testTag(tag),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+        ) {
+            Text(actionLabel, maxLines = 1)
         }
     }
 }

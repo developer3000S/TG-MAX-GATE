@@ -197,11 +197,15 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onSessionAuthDetected(target: MessengerTarget, loggedIn: Boolean) {
+        if (loggedIn) {
+            runCatching { CookieManager.getInstance().flush() }
+        }
         val currentFlag = if (target == MessengerTarget.MAX) _maxLoggedIn.value else _tgLoggedIn.value
         val persistedFlag = if (target == MessengerTarget.MAX) uiState.value.settings.maxWebLoggedIn else uiState.value.settings.tgWebLoggedIn
-        if (target == MessengerTarget.MAX) _maxLoggedIn.value = loggedIn else _tgLoggedIn.value = loggedIn
-        if (loggedIn != persistedFlag || loggedIn != currentFlag) {
-            viewModelScope.launch { repository.setSessionLoggedIn(target, loggedIn) }
+        val nextFlag = com.example.domain.WebBridgeLogic.mergeLoggedInFlag(persistedFlag || currentFlag, loggedIn)
+        if (target == MessengerTarget.MAX) _maxLoggedIn.value = nextFlag else _tgLoggedIn.value = nextFlag
+        if (nextFlag != persistedFlag) {
+            viewModelScope.launch { repository.setSessionLoggedIn(target, nextFlag) }
         }
     }
 

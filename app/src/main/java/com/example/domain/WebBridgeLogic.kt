@@ -1,0 +1,128 @@
+package com.example.domain
+
+import java.security.MessageDigest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+
+/**
+ * Pure, testable helpers for the on-device MAX Web <-> Telegram Web bridge.
+ * Keeps anti-echo matching, ID normalization, text cleanup, and sync diagnostics
+ * deterministic and free of Android framework dependencies.
+ */
+object WebBridgeLogic {
+    const val ANTI_ECHO_TTL_MS = 90_000L
+    const val MAX_ANTI_ECHO_ENTRIES = 160
+
+    private val TRAILING_TIME_REGEX = Regex("""\s*\d{1,2}:\d{2}(\s*[APap][Mm])?\s*$""")
+    private val MULTI_WS_REGEX = Regex("""\s+""")
+
+    fun normalizeChatId(raw: String?): String =
+        raw.orEmpty().trim().removePrefix("#").lowercase()
+
+    fun idsMatch(a: String?, b: String?): Boolean {
+        val na = normalizeChatId(a)
+        val nb = normalizeChatId(b)
+        return na.isNotEmpty() && na == nb
+    }
+
+    /**
+     * Normalizes visible DOM message text by stripping trailing timestamps
+     * (such as Telegram Web A's inline "14:05") and collapsing whitespace.
+     */
+    fun normalizeMessageText(raw: String?): String {
+        val collapsed = raw.orEmpty().replace(MULTI_WS_REGEX, " ").trim()
+        return collapsed.replace(TRAILING_TIME_REGEX, "").trim()
+    }
+
+    fun textHash(text: String): String {
+        val norm = normalizeMessageText(text).take(240)
+        val digest = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray())
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
+    fun antiEchoKey(direction: String, chatId: String, text: String): String =
+        "$direction:${normalizeChatId(chatId)}:${textHash(text)}"
+
+    fun isEcho(
+        antiEchoMap: Map<String, Long>,
+        direction: String,
+        chatId: String,
+        text: String,
+        nowMs: Long
+    ): Boolean {
+        val key = antiEchoKey(direction, chatId, text)
+        val ts = antiEchoMap[key] ?: return false
+        return (nowMs - ts) in 0..ANTI_ECHO_TTL_MS
+    }
+
+    fun pruneAntiEcho(antiEchoMap: MutableMap<String, Long>, nowMs: Long) {
+        val cutoff = nowMs - ANTI_ECHO_TTL_MS
+        val it = antiEchoMap.entries.iterator()
+        while (it.hasNext()) {
+            if (it.next().value < cutoff) it.remove()
+        }
+        while (antiEchoMap.size > MAX_ANTI_ECHO_ENTRIES) {
+            val oldest = antiEchoMap.entries.firstOrNull()?.key ?: break
+            antiEchoMap.remove(oldest)
+        }
+    }
+
+    /**
+     * Determines whether a WebView main-frame error should replace the active screen.
+     * Transient cancellations (-999 / ERR_ABORTED) or duplicate errors on already-loaded
+     * SPAs should not blow away the user's open session.
+     */
+    fun isFatalMainFrameError(errorCode: Int, description: String): Boolean {
+        val d = description.lowercase()
+        if (errorCode == -999 || d.contains("err_aborted") || d.contains("cancelled")) return false
+        if (d.contains("unsupported_scheme") || d.contains("unknown_url_scheme")) return false
+        return true
+    }
+
+    /**
+     * Returns true when auth detection should keep the persisted logged-in state
+     * (never auto-logout due to a transient SPA boot scan; only explicit reset logs out).
+     */
+    fun mergeLoggedInFlag(persisted: Boolean, detected: Boolean): Boolean = persisted || detected
+
+    /**
+     * Builds a user-readable bridge readiness summary for MAX->TG / TG->MAX directions.
+     */
+    fun computeBridgeHint(
+        autoRelayEnabled: Boolean,
+        maxWsConnected: Boolean,
+        tgReady: Boolean,
+        tgOpenChatId: String,
+        activeMappingsCount: Int
+    ): String = when {
+        !autoRelayEnabled -> "Автомост на паузе. Включите переключатель для автоматического дублирования."
+        activeMappingsCount == 0 -> "Нет активных связок. Создайте связку во вкладке «Связки»."
+        !maxWsConnected -> "MAX WebSocket не подключён. Откройте MAX во вкладке «Сессии» и войдите в аккаунт."
+        !tgReady -> "Telegram Web ещё не готов. Откройте Telegram во вкладке «Сессии» и войдите в аккаунт."
+        tgOpenChatId.isBlank() -> "MAX → TG работает. Для TG → MAX откройте нужный чат в Telegram Web."
+        else -> "Мост готов: MAX → TG (WebSocket) и TG → MAX (чат $tgOpenChatId)."
+    }
+
+    fun decodeJsonObject(raw: String?): JSONObject? = runCatching {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        val trimmed = raw.trim()
+        val decoded = runCatching { JSONTokener(trimmed).nextValue() }.getOrNull()
+        when (decoded) {
+            is JSONObject -> decoded
+            is String -> JSONObject(decoded)
+            else -> JSONObject(trimmed)
+        }
+    }.getOrNull()
+
+    fun decodeJsonArray(raw: String?): JSONArray? = runCatching {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        val trimmed = raw.trim()
+        val decoded = runCatching { JSONTokener(trimmed).nextValue() }.getOrNull()
+        when (decoded) {
+            is JSONArray -> decoded
+            is String -> JSONArray(decoded)
+            else -> JSONArray(trimmed)
+        }
+    }.getOrNull()
+}

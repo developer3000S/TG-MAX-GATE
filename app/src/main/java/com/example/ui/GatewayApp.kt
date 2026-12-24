@@ -42,12 +42,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -58,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.local.ChatMappingEntity
 import com.example.domain.MessengerTarget
+import com.example.ui.bridge.PersistentWebViewHost
 import com.example.ui.bridge.WebBridgeManager
 import com.example.ui.components.BadgeTone
 import com.example.ui.components.HistorySyncSheet
@@ -110,7 +113,10 @@ fun GatewayApp(
     var syncSheetDirection by remember { mutableStateOf("TG_TO_MAX") }
     var syncSheetLimit by remember { mutableIntStateOf(50) }
     var syncSheetInitialText by remember { mutableStateOf("") }
+    var syncSheetCaptureHint by remember { mutableStateOf<String?>(null) }
     var activeSyncBarMapping by remember { mutableStateOf<ChatMappingEntity?>(null) }
+    var sessionsSplitMode by remember { mutableStateOf(false) }
+    var sessionsHeaderHeightPx by remember { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     // Keep screen awake when dedicated auto-relay bridge mode is active
@@ -291,36 +297,54 @@ fun GatewayApp(
                     }
                 }
 
+                val dividerArgb = MaterialTheme.colorScheme.outlineVariant.toArgb()
                 Box(modifier = Modifier.weight(1f)) {
+                    // Always-attached WebView host: never detached on tab switches or MAX<->TG toggles
+                    PersistentWebViewHost(
+                        bridgeManager = bridgeManager,
+                        bridgeState = bridgeState,
+                        isSessionsTabVisible = currentTab == GatewayTab.SESSIONS,
+                        activeTarget = activeWebTarget,
+                        splitMode = sessionsSplitMode,
+                        topOffsetPx = sessionsHeaderHeightPx,
+                        dividerColorArgb = dividerArgb,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
                     when (currentTab) {
-                        GatewayTab.DASHBOARD -> DashboardScreen(
-                            state = state,
-                            bridgeState = bridgeState,
-                            onToggleAutoRelay = viewModel::toggleAutoRelay,
-                            onRunPurge = viewModel::runPurgeJob,
-                            onOpenWebSession = { target ->
-                                activeWebTarget = target
-                                currentTab = GatewayTab.SESSIONS
-                            },
-                            onOpenRelay = {
-                                bridgeManager.clearDirectSendStatus()
-                                relayInitialText = ""
-                                relaySheetOpen = true
-                            },
-                            onOpenSettings = {
-                                settingsInitialTab = 0
-                                currentTab = GatewayTab.SETTINGS
-                            },
-                            onOpenMappings = { currentTab = GatewayTab.MAPPINGS },
-                            onOpenSecurity = {
-                                settingsInitialTab = 1
-                                currentTab = GatewayTab.SETTINGS
-                            },
-                            onOpenDlq = {
-                                settingsInitialTab = 3
-                                currentTab = GatewayTab.SETTINGS
-                            }
-                        )
+                        GatewayTab.DASHBOARD -> Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            DashboardScreen(
+                                state = state,
+                                bridgeState = bridgeState,
+                                onToggleAutoRelay = viewModel::toggleAutoRelay,
+                                onRunPurge = viewModel::runPurgeJob,
+                                onOpenWebSession = { target ->
+                                    activeWebTarget = target
+                                    currentTab = GatewayTab.SESSIONS
+                                },
+                                onOpenRelay = {
+                                    bridgeManager.clearDirectSendStatus()
+                                    relayInitialText = ""
+                                    relaySheetOpen = true
+                                },
+                                onOpenSettings = {
+                                    settingsInitialTab = 0
+                                    currentTab = GatewayTab.SETTINGS
+                                },
+                                onOpenMappings = { currentTab = GatewayTab.MAPPINGS },
+                                onOpenSecurity = {
+                                    settingsInitialTab = 1
+                                    currentTab = GatewayTab.SETTINGS
+                                },
+                                onOpenDlq = {
+                                    settingsInitialTab = 3
+                                    currentTab = GatewayTab.SETTINGS
+                                }
+                            )
+                        }
                         GatewayTab.SESSIONS -> SessionsScreen(
                             bridgeManager = bridgeManager,
                             autoRelayEnabled = state.settings.autoRelayEnabled,
@@ -339,81 +363,95 @@ fun GatewayApp(
                             onChatsDiscovered = viewModel::mergeWebSessionChats,
                             onCookiesCleared = viewModel::onSessionCookiesCleared,
                             syncBarTitle = activeSyncBarMapping?.title,
+                            syncBarChatId = activeSyncBarMapping?.let { m ->
+                                if (syncSheetDirection == "MAX_TO_TG") m.maxChatId else m.tgChatId
+                            }.orEmpty(),
                             syncBarLimit = syncSheetLimit,
-                            onSyncMessagesCaptured = { captured ->
+                            splitMode = sessionsSplitMode,
+                            onSplitModeChanged = { sessionsSplitMode = it },
+                            onHeaderHeightPxChanged = { sessionsHeaderHeightPx = it },
+                            onSyncMessagesCaptured = { result ->
                                 val targetMapping = activeSyncBarMapping
                                 if (targetMapping != null) {
-                                    syncSheetInitialText = captured
+                                    syncSheetInitialText = result.text
+                                    syncSheetCaptureHint = result.hint
                                     syncSheetMapping = targetMapping
-                                    if (captured.isBlank()) {
-                                        viewModel.showMessage("Видимые сообщения не найдены. Прокрутите чат или вставьте текст вручную.")
-                                    } else {
-                                        viewModel.showMessage("Захвачено видимых сообщений (${captured.length} симв.).")
-                                    }
+                                    viewModel.showMessage(result.hint)
                                 }
                             },
                             onDismissSyncBar = { activeSyncBarMapping = null }
                         )
-                        GatewayTab.MAPPINGS -> MappingsScreen(
-                            mappings = state.mappings,
-                            availableMaxChats = state.availableMaxChats,
-                            availableTgChats = state.availableTgChats,
-                            isDiscoveringMax = state.isDiscoveringMax,
-                            isDiscoveringTg = state.isDiscoveringTg,
-                            maxDiscoveryStatus = state.maxDiscoveryStatus,
-                            maxDiscoveryError = state.maxDiscoveryError,
-                            tgDiscoveryStatus = state.tgDiscoveryStatus,
-                            tgDiscoveryError = state.tgDiscoveryError,
-                            onRefreshMaxChats = viewModel::refreshAvailableMaxChats,
-                            onRefreshTgChats = viewModel::refreshAvailableTgChats,
-                            onOpenWebSession = { target ->
-                                activeWebTarget = target
-                                currentTab = GatewayTab.SESSIONS
-                            },
-                            onSaveMapping = viewModel::saveMapping,
-                            onToggleEnabled = viewModel::toggleMappingEnabled,
-                            onDeleteMapping = viewModel::deleteMapping,
-                            onSyncMapping = { mapping ->
-                                bridgeManager.clearDirectSendStatus()
-                                syncSheetDirection = if (mapping.direction == "MAX_TO_TG") "MAX_TO_TG" else "TG_TO_MAX"
-                                syncSheetLimit = 50
-                                syncSheetInitialText = ""
-                                syncSheetMapping = mapping
-                            },
-                            onRelayMapping = { mapping ->
-                                bridgeManager.clearDirectSendStatus()
-                                relayInitialText = ""
-                                relayInitialMappingId = mapping.id
-                                relaySheetOpen = true
-                            },
-                            autoRelayEnabled = state.settings.autoRelayEnabled,
-                            maxWsConnected = bridgeState.maxWsConnected,
-                            onToggleAutoRelay = viewModel::toggleAutoRelay,
-                            openEditorSignal = mappingEditorSignal
-                        )
-                        GatewayTab.SETTINGS -> AuditSettingsScreen(
-                            auditLogs = state.auditLogs,
-                            dlqEntries = state.dlqEntries,
-                            egressRules = state.egressRules,
-                            egressTestOutcome = state.egressTestOutcome,
-                            fallbackPolicies = state.fallbackPolicies,
-                            checklistItems = state.checklistItems,
-                            settings = state.settings,
-                            initialTab = settingsInitialTab,
-                            onSaveSettings = viewModel::saveSettings,
-                            onRunPurge = viewModel::runPurgeJob,
-                            onTestHost = viewModel::testEgressHost,
-                            onAddRule = viewModel::addEgressRule,
-                            onToggleRule = viewModel::toggleEgressRule,
-                            onDeleteRule = viewModel::deleteEgressRule,
-                            onCycleFallback = viewModel::cycleFallbackPolicy,
-                            onToggleChecklist = viewModel::toggleChecklistItem,
-                            onRetryDlq = viewModel::retryDlq,
-                            onResolveDlq = viewModel::resolveDlq,
-                            onDeleteDlq = viewModel::deleteDlq,
-                            onRecordDlqTest = viewModel::recordDlqTestCase,
-                            onBuildExport = viewModel::buildAuditExportText
-                        )
+                        GatewayTab.MAPPINGS -> Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            MappingsScreen(
+                                mappings = state.mappings,
+                                availableMaxChats = state.availableMaxChats,
+                                availableTgChats = state.availableTgChats,
+                                isDiscoveringMax = state.isDiscoveringMax,
+                                isDiscoveringTg = state.isDiscoveringTg,
+                                maxDiscoveryStatus = state.maxDiscoveryStatus,
+                                maxDiscoveryError = state.maxDiscoveryError,
+                                tgDiscoveryStatus = state.tgDiscoveryStatus,
+                                tgDiscoveryError = state.tgDiscoveryError,
+                                onRefreshMaxChats = viewModel::refreshAvailableMaxChats,
+                                onRefreshTgChats = viewModel::refreshAvailableTgChats,
+                                onOpenWebSession = { target ->
+                                    activeWebTarget = target
+                                    currentTab = GatewayTab.SESSIONS
+                                },
+                                onSaveMapping = viewModel::saveMapping,
+                                onToggleEnabled = viewModel::toggleMappingEnabled,
+                                onDeleteMapping = viewModel::deleteMapping,
+                                onSyncMapping = { mapping ->
+                                    bridgeManager.clearDirectSendStatus()
+                                    syncSheetDirection = if (mapping.direction == "MAX_TO_TG") "MAX_TO_TG" else "TG_TO_MAX"
+                                    syncSheetLimit = 50
+                                    syncSheetInitialText = ""
+                                    syncSheetCaptureHint = null
+                                    syncSheetMapping = mapping
+                                },
+                                onRelayMapping = { mapping ->
+                                    bridgeManager.clearDirectSendStatus()
+                                    relayInitialText = ""
+                                    relayInitialMappingId = mapping.id
+                                    relaySheetOpen = true
+                                },
+                                autoRelayEnabled = state.settings.autoRelayEnabled,
+                                maxWsConnected = bridgeState.maxWsConnected,
+                                onToggleAutoRelay = viewModel::toggleAutoRelay,
+                                openEditorSignal = mappingEditorSignal
+                            )
+                        }
+                        GatewayTab.SETTINGS -> Surface(
+                            modifier = Modifier.fillMaxSize(),
+                            color = MaterialTheme.colorScheme.background
+                        ) {
+                            AuditSettingsScreen(
+                                auditLogs = state.auditLogs,
+                                dlqEntries = state.dlqEntries,
+                                egressRules = state.egressRules,
+                                egressTestOutcome = state.egressTestOutcome,
+                                fallbackPolicies = state.fallbackPolicies,
+                                checklistItems = state.checklistItems,
+                                settings = state.settings,
+                                initialTab = settingsInitialTab,
+                                onSaveSettings = viewModel::saveSettings,
+                                onRunPurge = viewModel::runPurgeJob,
+                                onTestHost = viewModel::testEgressHost,
+                                onAddRule = viewModel::addEgressRule,
+                                onToggleRule = viewModel::toggleEgressRule,
+                                onDeleteRule = viewModel::deleteEgressRule,
+                                onCycleFallback = viewModel::cycleFallbackPolicy,
+                                onToggleChecklist = viewModel::toggleChecklistItem,
+                                onRetryDlq = viewModel::retryDlq,
+                                onResolveDlq = viewModel::resolveDlq,
+                                onDeleteDlq = viewModel::deleteDlq,
+                                onRecordDlqTest = viewModel::recordDlqTestCase,
+                                onBuildExport = viewModel::buildAuditExportText
+                            )
+                        }
                     }
                 }
             }
@@ -473,8 +511,21 @@ fun GatewayApp(
                 initialDirection = syncSheetDirection,
                 initialLimit = syncSheetLimit,
                 initialText = syncSheetInitialText,
+                initialCaptureHint = syncSheetCaptureHint,
+                sourceReady = if (syncSheetDirection == "MAX_TO_TG") bridgeState.maxWsConnected else bridgeState.tgCommitted && bridgeState.tgAlive,
                 isSendingDirect = bridgeState.isSendingDirect,
                 directSendStatus = bridgeState.directSendStatus,
+                onCaptureNow = { target, chatId, lim, onResult ->
+                    bridgeManager.ensureTargetCreated(target, loadIfBlank = true)
+                    bridgeManager.captureVisibleMessages(target, lim, chatId) { result ->
+                        syncSheetCaptureHint = result.hint
+                        if (result.ok) {
+                            syncSheetInitialText = result.text
+                        }
+                        viewModel.showMessage(result.hint)
+                        onResult(result.text, result.hint)
+                    }
+                },
                 onOpenSourceChat = { target, chatId, dir, lim ->
                     syncSheetDirection = dir
                     syncSheetLimit = lim
@@ -487,6 +538,7 @@ fun GatewayApp(
                 onOpenDestinationChat = { target, chatId ->
                     syncSheetMapping = null
                     syncSheetInitialText = ""
+                    syncSheetCaptureHint = null
                     activeSyncBarMapping = null
                     activeWebTarget = target
                     pendingChatIdToOpen = chatId
@@ -508,6 +560,7 @@ fun GatewayApp(
                 onClose = {
                     syncSheetMapping = null
                     syncSheetInitialText = ""
+                    syncSheetCaptureHint = null
                 }
             )
         }

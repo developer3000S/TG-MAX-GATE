@@ -25,7 +25,7 @@ import com.example.domain.DiscoveredChat
 import com.example.domain.GatewayLogic
 import com.example.domain.MessengerTarget
 import com.example.domain.RelayHelper
-import java.security.MessageDigest
+import com.example.domain.WebBridgeLogic
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,7 +37,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 import kotlin.coroutines.resume
 
 data class SessionErrorState(
@@ -68,6 +67,8 @@ data class WebBridgeState(
     val useSoftwareLayer: Boolean = false,
     val maxWsConnected: Boolean = false,
     val maxWsAuthed: Boolean = false,
+    val maxWsHooked: Boolean = false,
+    val maxHistoryChatsCount: Int = 0,
     val tgOpenChatId: String = "",
     val relayedCount: Int = 0,
     val errorCount: Int = 0,
@@ -81,6 +82,14 @@ data class DirectSendResult(
     val ok: Boolean,
     val summary: String,
     val detail: String
+)
+
+data class HistoryCaptureResult(
+    val ok: Boolean,
+    val text: String,
+    val count: Int,
+    val source: String,
+    val hint: String
 )
 
 private data class IncomingMessage(
@@ -97,7 +106,6 @@ private const val MOBILE_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
 private const val WEBVIEW_BG_COLOR = 0xFF17181C.toInt()
-private const val ANTI_ECHO_TTL_MS = 90_000L
 
 private val ALLOWED_WEB_HOSTS = setOf(
     "max.ru",
@@ -215,17 +223,27 @@ class WebBridgeManager(
             .map { it.maxChatId.trim() }
             .filter { it.isNotBlank() }
             .distinct()
+        val allHistoryIds = mappings
+            .map { it.maxChatId.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
         val arrJson = JSONArray(maxWatched).toString()
+        val histJson = JSONArray(allHistoryIds).toString()
         val wv = maxWebViewInstance
         if (wv != null && _state.value.maxAlive && !disposed.get()) {
             runOnMain {
                 val js = """
                     try {
+                      if (!window.__maxWsHooked) { ${MAX_WS_META_HOOK_JS} }
                       window.__maxAutoBridgeEnabled = ${if (enabled) "true" else "false"};
                       var map = {};
                       var arr = $arrJson;
                       for (var i = 0; i < arr.length; i++) map[String(arr[i])] = 1;
                       window.__maxWatchedChatIds = map;
+                      var hmap = {};
+                      var harr = $histJson;
+                      for (var j = 0; j < harr.length; j++) hmap[String(harr[j])] = 1;
+                      window.__maxHistoryWatchIds = hmap;
                     } catch (e) {}
                 """.trimIndent()
                 runCatching { wv.evaluateJavascript(js, null) }
@@ -289,9 +307,11 @@ class WebBridgeManager(
 
     fun onHostPause() {
         CookieManager.getInstance().flush()
-        runOnMain {
-            maxWebViewInstance?.let { if (_state.value.maxAlive) runCatching { it.onPause() } }
-            tgWebViewInstance?.let { if (_state.value.tgAlive) runCatching { it.onPause() } }
+        if (!autoRelayEnabled) {
+            runOnMain {
+                maxWebViewInstance?.let { if (_state.value.maxAlive) runCatching { it.onPause() } }
+                tgWebViewInstance?.let { if (_state.value.tgAlive) runCatching { it.onPause() } }
+            }
         }
     }
 
@@ -367,10 +387,42 @@ class WebBridgeManager(
             ensureTargetCreated(target, loadIfBlank = false)
             val wv = if (target == MessengerTarget.MAX) maxWebViewInstance else tgWebViewInstance
             if (wv == null) return@runOnMain
-            val currentBase = wv.url.orEmpty().substringBefore("#")
+            val existingUrl = wv.url.orEmpty()
+            val currentBase = existingUrl.substringBefore("#")
             val targetBase = url.substringBefore("#")
+            val targetHash = url.substringAfter("#", "")
+
+            // Never trigger a full reload on Telegram Web A when switching chats inside the SPA
+            if (target == MessengerTarget.TELEGRAM && existingUrl.contains("web.telegram.org", ignoreCase = true) && targetHash.isNotBlank()) {
+                val quotedHash = JSONObject.quote("#$targetHash")
+                val quotedId = JSONObject.quote(targetHash)
+                val switchJs = """
+                    (function(){
+                      try {
+                        var id = $quotedId;
+                        var el = document.querySelector('[data-peer-id="' + id + '"], a[href="#' + id + '"]');
+                        if (el) { el.click(); return 'CLICKED'; }
+                        location.hash = $quotedHash;
+                        try { window.dispatchEvent(new HashChangeEvent('hashchange')); } catch(e) {}
+                        return 'HASH';
+                      } catch(e) { return 'ERR'; }
+                    })();
+                """.trimIndent()
+                _state.update { it.copy(tgError = null, tgCurrentUrl = url, tgOpenChatId = targetHash) }
+                runCatching { wv.evaluateJavascript(switchJs, null) }
+                return@runOnMain
+            }
+
+            // Skip redundant reloads if already viewing the exact same MAX URL
+            if (existingUrl.trimEnd('/') == url.trimEnd('/')) {
+                if (target == MessengerTarget.MAX) _state.update { it.copy(maxError = null) }
+                else _state.update { it.copy(tgError = null) }
+                return@runOnMain
+            }
+
             if (target == MessengerTarget.MAX) {
-                _state.update { it.copy(maxError = null, maxCommitted = if (currentBase != targetBase) false else it.maxCommitted) }
+                val sameHost = existingUrl.contains("max.ru", ignoreCase = true)
+                _state.update { it.copy(maxError = null, maxCommitted = if (sameHost) it.maxCommitted else (currentBase == targetBase && it.maxCommitted)) }
             } else {
                 _state.update { it.copy(tgError = null, tgCommitted = if (currentBase != targetBase) false else it.tgCommitted) }
             }
@@ -456,35 +508,96 @@ class WebBridgeManager(
         return false
     }
 
-    fun captureVisibleMessages(target: MessengerTarget, limit: Int, onCaptured: (String) -> Unit) {
+    fun captureVisibleMessages(
+        target: MessengerTarget,
+        limit: Int,
+        chatIdHint: String = "",
+        onCaptured: (HistoryCaptureResult) -> Unit
+    ) {
         val wv = if (target == MessengerTarget.MAX) maxWebViewInstance else tgWebViewInstance
         val alive = if (target == MessengerTarget.MAX) _state.value.maxAlive else _state.value.tgAlive
         if (wv == null || !alive || disposed.get() || wv.url.isNullOrBlank()) {
-            onCaptured("")
+            onCaptured(
+                HistoryCaptureResult(
+                    ok = false,
+                    text = "",
+                    count = 0,
+                    source = "NONE",
+                    hint = "Веб-сессия ${target.title} не запущена. Откройте вкладку «Сессии» и войдите."
+                )
+            )
             return
         }
         val safeLimit = limit.coerceIn(1, 100)
+        val quotedHint = JSONObject.quote(chatIdHint.trim())
+        val isMax = target == MessengerTarget.MAX
         val jsScript = """
             (function() {
               try {
                 var maxCount = $safeLimit;
-                var selectors = [
-                  '.text-content',
-                  '.translatable-message',
-                  '.message .text',
-                  '[data-testid*="message" i]',
-                  '[class*="message-text" i]',
-                  '[class*="messageText" i]',
-                  '[class*="bubble" i] p',
-                  '[class*="bubble" i] span'
-                ];
+                var hintId = $quotedHint;
+                var isMax = ${if (isMax) "true" else "false"};
+
+                // 1) For MAX Web, prefer clean RAM history captured from WS opcode 49 / 128
+                if (isMax && window.__maxHistoryByChat) {
+                  var key = hintId;
+                  if (!key || !window.__maxHistoryByChat[key]) {
+                    var pm = String(location.pathname || '').match(/\/(-?\d{2,22})/);
+                    if (pm && window.__maxHistoryByChat[pm[1]]) key = pm[1];
+                  }
+                  if (key && Array.isArray(window.__maxHistoryByChat[key]) && window.__maxHistoryByChat[key].length > 0) {
+                    var hItems = window.__maxHistoryByChat[key];
+                    var startH = Math.max(0, hItems.length - maxCount);
+                    var hLines = [];
+                    for (var hi = startH; hi < hItems.length; hi++) {
+                      var ht = String(hItems[hi].text || '').trim();
+                      if (ht) hLines.push(ht);
+                    }
+                    if (hLines.length > 0) {
+                      return JSON.stringify({ source: 'WS_HISTORY', lines: hLines });
+                    }
+                  }
+                }
+
+                // 2) Clean DOM extraction scoped to the active message list
+                function extractCleanText(el) {
+                  if (!el) return '';
+                  var clone = el.cloneNode(true);
+                  var noise = clone.querySelectorAll('.MessageMeta, .Reactions, .message-time, .time, .Edited, .comment-button, .reply-markup, [class*="meta" i], [class*="time" i], [class*="status" i], [class*="reaction" i], svg, button');
+                  for (var n = 0; n < noise.length; n++) {
+                    if (noise[n].parentNode) noise[n].parentNode.removeChild(noise[n]);
+                  }
+                  var s = String(clone.textContent || '').replace(/\s+/g, ' ').trim();
+                  s = s.replace(/\s+\d{1,2}:\d{2}(\s*[APap][Mm])?$/, '').trim();
+                  return s;
+                }
+
+                var root = isMax
+                  ? (document.querySelector('main, [class*="messages" i], [class*="chat-content" i], [role="log"]') || document)
+                  : (document.querySelector('#MiddleColumn .MessageList, .MessageList, .messages-container, #MiddleColumn') || document);
+
+                var selectors = isMax
+                  ? [
+                      '[data-testid*="message" i]',
+                      '[class*="message-text" i]',
+                      '[class*="messageText" i]',
+                      '[class*="bubble" i] p',
+                      '[class*="bubble" i] span'
+                    ]
+                  : [
+                      '.Message .text-content',
+                      '.Message .translatable-message',
+                      '.message-list-item .text-content',
+                      '.text-content'
+                    ];
+
                 var rawNodes = [];
-                for (var s = 0; s < selectors.length && rawNodes.length < maxCount * 2; s++) {
-                  var found = document.querySelectorAll(selectors[s]);
-                  for (var k = 0; k < found.length && k < 160; k++) {
+                for (var s = 0; s < selectors.length && rawNodes.length < maxCount * 3; s++) {
+                  var found = root.querySelectorAll(selectors[s]);
+                  for (var k = 0; k < found.length && k < 200; k++) {
                     rawNodes.push(found[k]);
                   }
-                  if (found.length >= 3) break;
+                  if (found.length >= 2) break;
                 }
                 var lines = [];
                 var seen = {};
@@ -492,9 +605,9 @@ class WebBridgeManager(
                 var startIdx = Math.max(0, rawNodes.length - maxCount * 2);
                 for (var i = startIdx; i < rawNodes.length && lines.length < maxCount; i++) {
                   var el = rawNodes[i];
-                  if (!el || el.childElementCount > 6) continue;
-                  var t = String(el.textContent || '').replace(/\s+/g, ' ').trim();
-                  if (t.length < 2 || t.length > 500) continue;
+                  if (!el || el.childElementCount > 8) continue;
+                  var t = extractCleanText(el);
+                  if (t.length < 2 || t.length > 1000) continue;
                   if (/^\d{1,2}:\d{2}(\s*[APap][Mm])?$/.test(t)) continue;
                   if (seen[t]) continue;
                   seen[t] = 1;
@@ -502,32 +615,56 @@ class WebBridgeManager(
                   lines.push(t);
                   totalLen += t.length;
                 }
-                return JSON.stringify(lines);
+                return JSON.stringify({ source: lines.length > 0 ? 'DOM' : 'EMPTY', lines: lines });
               } catch (e) {
-                return '[]';
+                return JSON.stringify({ source: 'ERR', lines: [] });
               }
             })();
         """.trimIndent()
         runCatching {
             wv.evaluateJavascript(jsScript) { raw ->
                 if (disposed.get()) return@evaluateJavascript
-                val text = runCatching {
-                    val decoded = JSONTokener(raw ?: "[]").nextValue()
-                    val arrStr = if (decoded is String) decoded else (raw ?: "[]")
-                    val arr = JSONArray(arrStr)
-                    buildString {
-                        for (i in 0 until arr.length()) {
-                            val line = arr.optString(i).trim()
-                            if (line.isNotEmpty()) {
-                                if (isNotEmpty()) append("\n\n")
-                                append(line)
-                            }
-                        }
+                val obj = WebBridgeLogic.decodeJsonObject(raw)
+                val source = obj?.optString("source", "EMPTY").orEmpty()
+                val arr = obj?.optJSONArray("lines") ?: JSONArray()
+                val lines = buildList {
+                    for (i in 0 until arr.length()) {
+                        val line = arr.optString(i).trim()
+                        if (line.isNotEmpty()) add(line)
                     }
-                }.getOrDefault("")
-                onCaptured(text)
+                }
+                val text = lines.joinToString("\n\n")
+                val hint = when {
+                    lines.isNotEmpty() && source == "WS_HISTORY" ->
+                        "Получено ${lines.size} сообщений напрямую из MAX WebSocket."
+                    lines.isNotEmpty() ->
+                        "Считано ${lines.size} видимых сообщений из ${target.title}."
+                    isMax ->
+                        "Откройте нужный чат в MAX Web и слегка прокрутите его вверх, чтобы загрузилась история."
+                    else ->
+                        "Откройте нужный чат в Telegram Web, дождитесь сообщений и повторите захват."
+                }
+                onCaptured(
+                    HistoryCaptureResult(
+                        ok = lines.isNotEmpty(),
+                        text = text,
+                        count = lines.size,
+                        source = source,
+                        hint = hint
+                    )
+                )
             }
-        }.onFailure { onCaptured("") }
+        }.onFailure {
+            onCaptured(
+                HistoryCaptureResult(
+                    ok = false,
+                    text = "",
+                    count = 0,
+                    source = "ERR",
+                    hint = "Ошибка чтения DOM ${target.title}. Попробуйте обновить вкладку."
+                )
+            )
+        }
     }
 
     /**
@@ -712,14 +849,16 @@ class WebBridgeManager(
         if (!_state.value.maxAlive || disposed.get()) return
         val raw = evaluateJs(
             wv,
-            "try{JSON.stringify({open:!!(window.__maxActiveWs&&window.__maxActiveWs.readyState===1),authed:!!window.__maxWsAuthed});}catch(e){'{}';}"
+            "try{typeof window.__maxBridgeDiag==='function'?JSON.stringify(window.__maxBridgeDiag()):JSON.stringify({hooked:!!window.__maxWsHooked,open:!!(window.__maxActiveWs&&window.__maxActiveWs.readyState===1),authed:!!window.__maxWsAuthed,historyChats:window.__maxHistoryByChat?Object.keys(window.__maxHistoryByChat).length:0});}catch(e){'{}';}"
         ) ?: return
-        val obj = decodeJsonObject(raw) ?: return
+        val obj = WebBridgeLogic.decodeJsonObject(raw) ?: return
         val isOpen = obj.optBoolean("open", false)
         val isAuthed = obj.optBoolean("authed", false)
+        val isHooked = obj.optBoolean("hooked", false)
+        val histCount = obj.optInt("historyChats", 0)
         _state.update {
-            if (it.maxWsConnected == isOpen && it.maxWsAuthed == isAuthed) it
-            else it.copy(maxWsConnected = isOpen, maxWsAuthed = isAuthed)
+            if (it.maxWsConnected == isOpen && it.maxWsAuthed == isAuthed && it.maxWsHooked == isHooked && it.maxHistoryChatsCount == histCount) it
+            else it.copy(maxWsConnected = isOpen, maxWsAuthed = isAuthed, maxWsHooked = isHooked, maxHistoryChatsCount = histCount)
         }
     }
 
@@ -768,16 +907,27 @@ class WebBridgeManager(
                 var m=h.match(/#(-?\d{4,22}|@[A-Za-z0-9_]{3,})/);
                 var chatId=m?m[1]:'';
                 if(!chatId)return JSON.stringify({chatId:'',items:[]});
-                var nodes=document.querySelectorAll('.Message[data-message-id], .message-list-item[data-message-id], [data-message-id]');
-                var start=Math.max(0,nodes.length-8);
+                var root=document.querySelector('#MiddleColumn .MessageList, .MessageList, .messages-container')||document;
+                var nodes=root.querySelectorAll('.Message[data-message-id], .message-list-item[data-message-id]');
+                if(!nodes.length) nodes=root.querySelectorAll('[data-message-id]');
+                var start=Math.max(0,nodes.length-10);
                 var items=[];
+                var seenMid={};
                 for(var i=start;i<nodes.length;i++){
                   var el=nodes[i];
                   var mid=String(el.getAttribute('data-message-id')||'').trim();
-                  if(!mid)continue;
+                  if(!mid||seenMid[mid])continue;
                   var tEl=el.querySelector('.text-content, .translatable-message, .message-content');
-                  var txt=tEl?String(tEl.textContent||'').replace(/\s+/g,' ').trim():'';
+                  if(!tEl)continue;
+                  var clone=tEl.cloneNode(true);
+                  var noise=clone.querySelectorAll('.MessageMeta, .Reactions, .message-time, .time, .Edited, .comment-button, .reply-markup, svg, button');
+                  for(var n=0;n<noise.length;n++){
+                    if(noise[n].parentNode)noise[n].parentNode.removeChild(noise[n]);
+                  }
+                  var txt=String(clone.textContent||'').replace(/\s+/g,' ').trim();
+                  txt=txt.replace(/\s+\d{1,2}:\d{2}(\s*[APap][Mm])?$/,'').trim();
                   if(!txt||txt.length>4096)continue;
+                  seenMid[mid]=1;
                   items.push({msgId:mid,text:txt});
                 }
                 return JSON.stringify({chatId:chatId,items:items});
@@ -785,14 +935,14 @@ class WebBridgeManager(
             })();
             """.trimIndent()
         ) ?: return emptyList()
-        val obj = decodeJsonObject(raw) ?: return emptyList()
+        val obj = WebBridgeLogic.decodeJsonObject(raw) ?: return emptyList()
         val openChatId = obj.optString("chatId").trim()
         _state.update { if (it.tgOpenChatId == openChatId) it else it.copy(tgOpenChatId = openChatId) }
         if (openChatId.isBlank()) return emptyList()
         if (watchedIds.none { idsMatch(it, openChatId) }) return emptyList()
 
         val arr = obj.optJSONArray("items") ?: return emptyList()
-        val key = openChatId
+        val key = WebBridgeLogic.normalizeChatId(openChatId)
         val seen = tgSeenMessageIds[key]
         if (seen == null) {
             // Seed baseline on first observation so historical messages are never spammed
@@ -809,7 +959,7 @@ class WebBridgeManager(
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
             val mid = item.optString("msgId").trim()
-            val text = item.optString("text").trim()
+            val text = WebBridgeLogic.normalizeMessageText(item.optString("text"))
             if (mid.isBlank() || text.isBlank() || seen.contains(mid)) continue
             seen.add(mid)
             while (seen.size > 160) {
@@ -878,13 +1028,27 @@ class WebBridgeManager(
             return DirectSendResult(false, "Telegram Web не загружен", "Войдите в Telegram Web во вкладке «Сессии»")
         }
         if (!idsMatch(currentHash.removePrefix("#"), cleanId)) {
-            evaluateJs(wv, "try{location.hash='#'+($quotedId);}catch(e){}")
-            delay(950)
+            evaluateJs(
+                wv,
+                """
+                (function(){
+                  try{
+                    var id=$quotedId;
+                    var el=document.querySelector('[data-peer-id="'+id+'"], a[href="#'+id+'"]');
+                    if(el){el.click();return 'CLICKED';}
+                    location.hash='#'+id;
+                    try{window.dispatchEvent(new HashChangeEvent('hashchange'));}catch(e){}
+                    return 'HASH';
+                  }catch(e){return 'ERR';}
+                })();
+                """.trimIndent()
+            )
+            delay(850)
         }
 
         val quotedText = JSONObject.quote(text)
         var inserted = false
-        for (attempt in 0 until 3) {
+        for (attempt in 0 until 6) {
             val insertRaw = evaluateJs(
                 wv,
                 """
@@ -956,48 +1120,26 @@ class WebBridgeManager(
     }
 
     private fun recordAntiEcho(direction: String, chatId: String, text: String) {
-        val key = "$direction:${normalizeId(chatId)}:${textHash(text)}"
+        val key = WebBridgeLogic.antiEchoKey(direction, chatId, text)
         synchronized(antiEchoMap) {
             antiEchoMap[key] = System.currentTimeMillis()
-            while (antiEchoMap.size > 120) {
-                val oldest = antiEchoMap.entries.firstOrNull()?.key ?: break
-                antiEchoMap.remove(oldest)
-            }
+            WebBridgeLogic.pruneAntiEcho(antiEchoMap, System.currentTimeMillis())
         }
     }
 
     private fun isEcho(direction: String, chatId: String, text: String): Boolean {
-        val key = "$direction:${normalizeId(chatId)}:${textHash(text)}"
-        val now = System.currentTimeMillis()
         synchronized(antiEchoMap) {
-            val ts = antiEchoMap[key] ?: return false
-            return (now - ts) <= ANTI_ECHO_TTL_MS
+            return WebBridgeLogic.isEcho(antiEchoMap, direction, chatId, text, System.currentTimeMillis())
         }
     }
 
     private fun pruneAntiEcho() {
-        val cutoff = System.currentTimeMillis() - ANTI_ECHO_TTL_MS
         synchronized(antiEchoMap) {
-            val it = antiEchoMap.entries.iterator()
-            while (it.hasNext()) {
-                if (it.next().value < cutoff) it.remove()
-            }
+            WebBridgeLogic.pruneAntiEcho(antiEchoMap, System.currentTimeMillis())
         }
     }
 
-    private fun idsMatch(a: String, b: String): Boolean {
-        val na = normalizeId(a)
-        val nb = normalizeId(b)
-        return na.isNotEmpty() && na == nb
-    }
-
-    private fun normalizeId(raw: String): String = raw.trim().removePrefix("#").lowercase()
-
-    private fun textHash(text: String): String {
-        val norm = text.replace(Regex("\\s+"), " ").trim().take(240)
-        val digest = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray())
-        return digest.take(6).joinToString("") { "%02x".format(it) }
-    }
+    private fun idsMatch(a: String, b: String): Boolean = WebBridgeLogic.idsMatch(a, b)
 
     private fun createOrReplace(target: MessengerTarget, loadHome: Boolean) {
         val st = _state.value
@@ -1176,7 +1318,8 @@ class WebBridgeManager(
                     super.onReceivedHttpError(view, request, errorResponse)
                     if (request?.isForMainFrame == true) {
                         val status = errorResponse?.statusCode ?: 0
-                        if (status >= 400) {
+                        val alreadyCommitted = if (target == MessengerTarget.MAX) _state.value.maxCommitted else _state.value.tgCommitted
+                        if (status >= 400 && !(alreadyCommitted && status == 404)) {
                             val err = SessionErrorState(
                                 isSslError = false,
                                 title = "Сервер вернул HTTP $status",
@@ -1199,6 +1342,7 @@ class WebBridgeManager(
                     if (request?.isForMainFrame == true) {
                         val code = error?.errorCode ?: -1
                         val desc = error?.description?.toString().orEmpty()
+                        if (!WebBridgeLogic.isFatalMainFrameError(code, desc)) return
                         val err = SessionErrorState(
                             isSslError = false,
                             title = "Не удалось открыть ${request.url.host ?: "сайт"}",
@@ -1295,19 +1439,9 @@ class WebBridgeManager(
         else mainHandler.post(block)
     }
 
-    private fun decodeJsonObject(raw: String): JSONObject? = runCatching {
-        if (raw.isBlank() || raw == "null") return null
-        val decoded = JSONTokener(raw).nextValue()
-        val str = if (decoded is String) decoded else raw
-        JSONObject(str)
-    }.getOrNull()
+    private fun decodeJsonObject(raw: String): JSONObject? = WebBridgeLogic.decodeJsonObject(raw)
 
-    private fun decodeJsonArray(raw: String): JSONArray? = runCatching {
-        if (raw.isBlank() || raw == "null") return null
-        val decoded = JSONTokener(raw).nextValue()
-        val str = if (decoded is String) decoded else raw
-        JSONArray(str)
-    }.getOrNull()
+    private fun decodeJsonArray(raw: String): JSONArray? = WebBridgeLogic.decodeJsonArray(raw)
 
     private fun scanWebSessionState(
         webView: WebView,
@@ -1617,11 +1751,26 @@ class WebBridgeManager(
                 window.__maxInjectedSeq = 100000;
                 window.__maxAutoBridgeEnabled = true;
                 window.__maxWatchedChatIds = window.__maxWatchedChatIds || {};
+                window.__maxHistoryWatchIds = window.__maxHistoryWatchIds || {};
+                window.__maxHistoryByChat = window.__maxHistoryByChat || {};
+                window.__maxHistoryChatOrder = window.__maxHistoryChatOrder || [];
                 window.__maxIncomingQueue = window.__maxIncomingQueue || [];
                 window.__maxSeenMsgIds = window.__maxSeenMsgIds || {};
                 window.__maxSeenMsgOrder = window.__maxSeenMsgOrder || [];
                 window.__maxSentCids = window.__maxSentCids || {};
                 window.__maxSentCidOrder = window.__maxSentCidOrder || [];
+
+                window.__maxBridgeDiag = function() {
+                  var ws = window.__maxActiveWs;
+                  return {
+                    hooked: !!window.__maxWsHooked,
+                    open: !!(ws && ws.readyState === 1),
+                    authed: !!window.__maxWsAuthed,
+                    sawFrame: !!window.__maxWsSawFrame,
+                    queueLen: window.__maxIncomingQueue ? window.__maxIncomingQueue.length : 0,
+                    historyChats: window.__maxHistoryByChat ? Object.keys(window.__maxHistoryByChat).length : 0
+                  };
+                };
 
                 var OrigWS = window.WebSocket;
                 if (!OrigWS) return;
@@ -1739,11 +1888,35 @@ class WebBridgeManager(
                   if (!existed) window.__maxMetaCount++;
                 }
 
+                function bufferHistoryMsg(chatId, m) {
+                  if (!chatId || !m || typeof m !== 'object') return;
+                  var txt = (typeof m.text === 'string') ? m.text.trim() : '';
+                  if (!txt || txt.length > 4096) return;
+                  var mid = (m.id !== undefined && m.id !== null) ? String(m.id) : String(m.cid || '');
+                  var arr = window.__maxHistoryByChat[chatId];
+                  if (!arr) {
+                    arr = [];
+                    window.__maxHistoryByChat[chatId] = arr;
+                    window.__maxHistoryChatOrder.push(chatId);
+                    while (window.__maxHistoryChatOrder.length > 10) {
+                      delete window.__maxHistoryByChat[window.__maxHistoryChatOrder.shift()];
+                    }
+                  }
+                  if (mid) {
+                    for (var hi = 0; hi < arr.length; hi++) {
+                      if (arr[hi].id === mid) return;
+                    }
+                  }
+                  arr.push({ id: mid, time: Number(m.time) || 0, text: txt });
+                  arr.sort(function(a, b) { return a.time - b.time; });
+                  while (arr.length > 100) arr.shift();
+                }
+
                 function inspectIncoming(data) {
                   if (typeof data !== 'string' || data.length === 0 || data.length > 1500000) return;
-                  if (data.indexOf('"opcode":49') >= 0 || data.indexOf('"opcode": 49') >= 0) return;
+                  var hasHistory = (data.indexOf('"opcode":49') >= 0 || data.indexOf('"opcode": 49') >= 0);
                   var hasNotif = (data.indexOf('"opcode":128') >= 0 || data.indexOf('"opcode": 128') >= 0);
-                  var hasMeta = hasNotif
+                  var hasMeta = hasHistory || hasNotif
                     || data.indexOf('"chats"') >= 0
                     || data.indexOf('"chat"') >= 0
                     || data.indexOf('"contacts"') >= 0
@@ -1759,32 +1932,50 @@ class WebBridgeManager(
                   var p = msg.payload;
                   if (!p || typeof p !== 'object' || p.error) return;
 
-                  if (op === 128 && msg.cmd === 0 && window.__maxAutoBridgeEnabled) {
+                  if (op === 49 && Array.isArray(p.messages)) {
+                    var pmChatId = p.chatId !== undefined ? String(p.chatId).trim() : '';
+                    if (!pmChatId) {
+                      var pathM = String(location.pathname || '').match(/\/(-?\d{2,22})/);
+                      if (pathM) pmChatId = pathM[1];
+                    }
+                    if (pmChatId) {
+                      var mLen = Math.min(p.messages.length, 100);
+                      for (var mi = 0; mi < mLen; mi++) {
+                        bufferHistoryMsg(pmChatId, p.messages[mi]);
+                      }
+                    }
+                    return;
+                  }
+
+                  if (op === 128 && msg.cmd === 0) {
                     var chatId = p.chatId !== undefined ? String(p.chatId).trim() : '';
                     var m = p.message;
-                    if (chatId && m && typeof m === 'object' && window.__maxWatchedChatIds[chatId]) {
-                      var mcid = (m.cid !== undefined && m.cid !== null) ? String(m.cid) : '';
-                      if (mcid && window.__maxSentCids[mcid]) return;
-                      var mid = (m.id !== undefined && m.id !== null) ? String(m.id) : mcid;
-                      var txt = (typeof m.text === 'string') ? m.text.trim() : '';
-                      if (!txt || txt.length > 4096) return;
-                      var seenKey = chatId + ':' + mid;
-                      if (mid && window.__maxSeenMsgIds[seenKey]) return;
-                      if (mid) {
-                        window.__maxSeenMsgIds[seenKey] = 1;
-                        window.__maxSeenMsgOrder.push(seenKey);
-                        while (window.__maxSeenMsgOrder.length > 150) {
-                          delete window.__maxSeenMsgIds[window.__maxSeenMsgOrder.shift()];
+                    if (chatId && m && typeof m === 'object') {
+                      bufferHistoryMsg(chatId, m);
+                      if (window.__maxAutoBridgeEnabled && window.__maxWatchedChatIds[chatId]) {
+                        var mcid = (m.cid !== undefined && m.cid !== null) ? String(m.cid) : '';
+                        if (mcid && window.__maxSentCids[mcid]) return;
+                        var mid = (m.id !== undefined && m.id !== null) ? String(m.id) : mcid;
+                        var txt = (typeof m.text === 'string') ? m.text.trim() : '';
+                        if (!txt || txt.length > 4096) return;
+                        var seenKey = chatId + ':' + mid;
+                        if (mid && window.__maxSeenMsgIds[seenKey]) return;
+                        if (mid) {
+                          window.__maxSeenMsgIds[seenKey] = 1;
+                          window.__maxSeenMsgOrder.push(seenKey);
+                          while (window.__maxSeenMsgOrder.length > 150) {
+                            delete window.__maxSeenMsgIds[window.__maxSeenMsgOrder.shift()];
+                          }
                         }
-                      }
-                      window.__maxIncomingQueue.push({
-                        chatId: chatId,
-                        msgId: mid,
-                        text: txt,
-                        cid: mcid
-                      });
-                      while (window.__maxIncomingQueue.length > 40) {
-                        window.__maxIncomingQueue.shift();
+                        window.__maxIncomingQueue.push({
+                          chatId: chatId,
+                          msgId: mid,
+                          text: txt,
+                          cid: mcid
+                        });
+                        while (window.__maxIncomingQueue.length > 40) {
+                          window.__maxIncomingQueue.shift();
+                        }
                       }
                     }
                     return;
@@ -1812,33 +2003,43 @@ class WebBridgeManager(
                   }
                 }
 
+                function bindSocket(ws, urlHint) {
+                  if (!ws || ws.__maxBridgeBound) return;
+                  var u = String(urlHint || ws.url || '').toLowerCase();
+                  if (u && u.indexOf('oneme.ru') < 0 && u.indexOf('max.ru') < 0) return;
+                  ws.__maxBridgeBound = true;
+                  window.__maxActiveWs = ws;
+                  ws.addEventListener('open', function() {
+                    window.__maxActiveWs = ws;
+                  });
+                  ws.addEventListener('message', function(ev) {
+                    try { inspectIncoming(ev && ev.data); } catch (e) {}
+                  });
+                }
+
+                // Patch WebSocket.prototype.send so even sockets opened BEFORE this hook are captured
+                var origProtoSend = OrigWS.prototype.send;
+                if (origProtoSend && !origProtoSend.__maxPatched) {
+                  var patchedSend = function(data) {
+                    try {
+                      bindSocket(this, this.url);
+                      if (typeof data === 'string' && data.length < 4096) {
+                        var sm = data.match(/"seq"\s*:\s*(\d+)/);
+                        if (sm) {
+                          var nseq = parseInt(sm[1], 10);
+                          if (nseq > window.__maxSeq && nseq < 100000) window.__maxSeq = nseq;
+                        }
+                      }
+                    } catch (e) {}
+                    return origProtoSend.apply(this, arguments);
+                  };
+                  patchedSend.__maxPatched = true;
+                  OrigWS.prototype.send = patchedSend;
+                }
+
                 function WrappedWebSocket(url, protocols) {
                   var ws = protocols !== undefined ? new OrigWS(url, protocols) : new OrigWS(url);
-                  try {
-                    var u = String(url || '').toLowerCase();
-                    if (u.indexOf('oneme.ru') >= 0 || u.indexOf('max.ru') >= 0) {
-                      window.__maxActiveWs = ws;
-                      var origSend = ws.send.bind(ws);
-                      ws.send = function(data) {
-                        try {
-                          if (typeof data === 'string' && data.length < 4096) {
-                            var sm = data.match(/"seq"\s*:\s*(\d+)/);
-                            if (sm) {
-                              var nseq = parseInt(sm[1], 10);
-                              if (nseq > window.__maxSeq && nseq < 100000) window.__maxSeq = nseq;
-                            }
-                          }
-                        } catch (e) {}
-                        return origSend(data);
-                      };
-                      ws.addEventListener('open', function() {
-                        window.__maxActiveWs = ws;
-                      });
-                      ws.addEventListener('message', function(ev) {
-                        try { inspectIncoming(ev && ev.data); } catch (e) {}
-                      });
-                    }
-                  } catch (e) {}
+                  try { bindSocket(ws, url); } catch (e) {}
                   return ws;
                 }
                 WrappedWebSocket.prototype = OrigWS.prototype;
