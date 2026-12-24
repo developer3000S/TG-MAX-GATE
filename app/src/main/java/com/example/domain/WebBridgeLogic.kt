@@ -11,7 +11,7 @@ import org.json.JSONTokener
  * deterministic and free of Android framework dependencies.
  */
 object WebBridgeLogic {
-    const val ANTI_ECHO_TTL_MS = 180_000L
+    const val ANTI_ECHO_TTL_MS = 25_000L
     const val MAX_ANTI_ECHO_ENTRIES = 320
 
     private val ZERO_WIDTH_REGEX = Regex("""[\u200B-\u200D\uFEFF\u00AD]""")

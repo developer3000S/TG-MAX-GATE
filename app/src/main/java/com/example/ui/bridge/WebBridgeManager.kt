@@ -976,12 +976,12 @@ class WebBridgeManager(
                   return txt;
                 }
                 var hrefPart = String(location.pathname || '') + String(location.search || '') + String(location.hash || '');
-                var m = hrefPart.match(/\/(?:chat\/)?(-?\d{2,22}|id\d+_bot|@[A-Za-z0-9_]{3,})(?:[/?#]|$)/i);
+                var m = hrefPart.match(/\/(?:chat\/|c\/|dialog\/)?(-?\d{2,22}|id\d+_bot|@[A-Za-z0-9_]{3,})(?:[/?#]|$)/i);
                 var chatId = m ? m[1] : '';
                 if (!chatId) {
                   var activeLink = document.querySelector('a[aria-current="page"][href], a.active[href], [class*="active" i] a[href], [class*="selected" i] a[href]');
                   if (activeLink) {
-                    var am = String(activeLink.getAttribute('href') || '').match(/\/(?:chat\/)?(-?\d{2,22}|id\d+_bot|@[A-Za-z0-9_]{3,})(?:[/?#]|$)/i);
+                    var am = String(activeLink.getAttribute('href') || '').match(/\/(?:chat\/|c\/|dialog\/)?(-?\d{2,22}|id\d+_bot|@[A-Za-z0-9_]{3,})(?:[/?#]|$)/i);
                     if (am) chatId = am[1];
                   }
                 }
@@ -992,7 +992,21 @@ class WebBridgeManager(
                 var headerEl = document.querySelector('main header, [class*="chat-header" i], [class*="ChatHeader" i], [class*="topbar" i], header');
                 var openTitle = headerEl ? String(headerEl.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 72) : '';
 
-                var root = document.querySelector('[class*="messages" i], [class*="chat-content" i], [class*="history" i], [role="log"], main') || document;
+                var rootCandidates = document.querySelectorAll('[class*="messages" i], [class*="chat-content" i], [class*="history" i], [role="log"]');
+                var root = null;
+                var bestHeight = 0;
+                for (var rc = 0; rc < rootCandidates.length; rc++) {
+                  var rCand = rootCandidates[rc];
+                  if (rCand.closest && rCand.closest('aside, nav, [role="navigation"]')) continue;
+                  var rect = rCand.getBoundingClientRect ? rCand.getBoundingClientRect() : null;
+                  var h = rect ? rect.height : 0;
+                  if (h > bestHeight) {
+                    bestHeight = h;
+                    root = rCand;
+                  }
+                }
+                if (!root) root = document.querySelector('main') || document;
+
                 var selectors = [
                   '[data-message-id]',
                   '[data-mid]',
@@ -1009,25 +1023,31 @@ class WebBridgeManager(
                   var filtered = [];
                   for (var f = 0; f < rawFound.length; f++) {
                     var cand = rawFound[f];
-                    if (cand.closest && cand.closest('aside, nav, header, footer, [class*="sidebar" i], [class*="chatlist" i], [class*="chat-list" i], [class*="composer" i], [class*="input" i], [contenteditable="true"], textarea, input')) continue;
+                    if (cand.closest && cand.closest('aside, nav, header, footer, [contenteditable="true"], textarea, input, [role="navigation"]')) continue;
+                    var p = cand.parentElement;
+                    if (p && p.closest && p.closest('[class*="reply" i], [class*="quote" i], [class*="forward" i]')) continue;
                     filtered.push(cand);
                   }
                   if (filtered.length > 0) {
-                    nodes = filtered;
+                    var leafNodes = [];
+                    for (var lf = 0; lf < filtered.length; lf++) {
+                      var outer = filtered[lf];
+                      var hasInnerMatch = false;
+                      for (var lf2 = 0; lf2 < filtered.length; lf2++) {
+                        if (lf !== lf2 && outer.contains(filtered[lf2])) {
+                          hasInnerMatch = true;
+                          break;
+                        }
+                      }
+                      if (!hasInnerMatch) leafNodes.push(outer);
+                    }
+                    nodes = leafNodes;
                     break;
                   }
                 }
-                if (!nodes.length) return JSON.stringify({chatId:chatId, title:openTitle, remounted:true, items:[]});
+                if (!nodes.length) return JSON.stringify({chatId:chatId, title:openTitle, items:[]});
 
                 var start = Math.max(0, nodes.length - 12);
-                var hadKnown = false;
-                for (var k = start; k < nodes.length; k++) {
-                  if (nodes[k].__maxBridgeDomId) {
-                    hadKnown = true;
-                    break;
-                  }
-                }
-
                 var items = [];
                 var seenMid = {};
                 for (var i = start; i < nodes.length; i++) {
@@ -1059,9 +1079,9 @@ class WebBridgeManager(
                   seenMid[mid] = 1;
                   items.push({msgId: mid, cid: cidAttr, text: txt});
                 }
-                return JSON.stringify({chatId: chatId, title: openTitle, remounted: !hadKnown, items: items});
+                return JSON.stringify({chatId: chatId, title: openTitle, items: items});
               }catch(e){
-                return JSON.stringify({chatId:'', title:'', remounted:true, items:[]});
+                return JSON.stringify({chatId:'', title:'', items:[]});
               }
             })();
             """.trimIndent()
@@ -1070,7 +1090,6 @@ class WebBridgeManager(
         val obj = WebBridgeLogic.decodeJsonObject(raw) ?: return emptyList()
         var openChatId = obj.optString("chatId").trim()
         val openTitle = obj.optString("title").trim()
-        val remounted = obj.optBoolean("remounted", true)
 
         if (openChatId.isBlank() || mappings.none { idsMatch(it.maxChatId, openChatId) }) {
             val titleMatch = if (openTitle.isNotBlank()) {
@@ -1088,8 +1107,8 @@ class WebBridgeManager(
         val key = WebBridgeLogic.canonicalId(openChatId).ifBlank { openChatId }
         val seen = maxDomSeenMessageIds[key]
         val recentHashes = maxDomRecentTextHashes.getOrPut(key) { LinkedHashSet() }
-        if (seen == null || remounted) {
-            val baseline = seen ?: LinkedHashSet()
+        if (seen == null) {
+            val baseline = LinkedHashSet<String>()
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val mid = item.optString("msgId").trim()
@@ -1164,7 +1183,7 @@ class WebBridgeManager(
                     var n=normSent(s);
                     var c=normCompact(s);
                     for(var k in window.__tgBridgeSentTexts){
-                      if(now-window.__tgBridgeSentTexts[k].ts>30000){delete window.__tgBridgeSentTexts[k];continue;}
+                      if(now-window.__tgBridgeSentTexts[k].ts>25000){delete window.__tgBridgeSentTexts[k];continue;}
                       var entry=window.__tgBridgeSentTexts[k];
                       if((n&&entry.n===n)||(c&&entry.c===c))return true;
                     }
@@ -1279,6 +1298,12 @@ class WebBridgeManager(
             return DirectSendResult(false, "Не указан ID чата MAX", "Заполните ID чата в связке")
         }
 
+        val quotedText = JSONObject.quote(text)
+        evaluateJs(
+            wv,
+            "try{if(typeof window.__maxBridgeMarkSent==='function')window.__maxBridgeMarkSent($quotedText);}catch(e){}"
+        )
+
         // 1. Primary Strategy: Try DOM insertion and send (matches Telegram Web's proven reliable approach)
         val domResult = sendMaxDomText(cleanId, text)
         if (domResult != null && domResult.ok) {
@@ -1301,6 +1326,31 @@ class WebBridgeManager(
         } else {
             wsResult
         }
+    }
+
+    private suspend fun markNewlyAddedMaxDomBubblesSent(wv: WebView, text: String) {
+        val quotedText = JSONObject.quote(text)
+        evaluateJs(
+            wv,
+            """
+            (function(){
+              try{
+                var target = String($quotedText || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase();
+                if (!target) return;
+                var nodes = document.querySelectorAll('[data-message-id], [data-mid], [data-testid*="message-item" i], [class*="bubble" i], [class*="message-text" i], [class*="messageText" i]');
+                var start = Math.max(0, nodes.length - 16);
+                for (var i = start; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  if (el.__maxBridgePreSend) continue;
+                  var t = String(el.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase();
+                  if (t && (t === target || t.indexOf(target) >= 0)) {
+                    el.__maxBridgeDomSent = true;
+                  }
+                }
+              }catch(e){}
+            })();
+            """.trimIndent()
+        )
     }
 
     private suspend fun sendMaxDomText(chatId: String, text: String): DirectSendResult? {
@@ -1355,7 +1405,15 @@ class WebBridgeManager(
         val quotedText = JSONObject.quote(text)
         evaluateJs(
             wv,
-            "try{if(typeof window.__maxBridgeMarkSent==='function')window.__maxBridgeMarkSent($quotedText);}catch(e){}"
+            """
+            (function(){
+              try{
+                if(typeof window.__maxBridgeMarkSent==='function')window.__maxBridgeMarkSent($quotedText);
+                var existing = document.querySelectorAll('[data-message-id], [data-mid], [data-testid*="message-item" i], [class*="bubble" i], [class*="message-text" i], [class*="messageText" i]');
+                for (var i = 0; i < existing.length; i++) { existing[i].__maxBridgePreSend = true; }
+              }catch(e){}
+            })();
+            """.trimIndent()
         )
         var inserted = false
 
@@ -1400,6 +1458,7 @@ class WebBridgeManager(
                       }
                     }
                     if (!input) return JSON.stringify({ ok: false, reason: 'NO_INPUT' });
+                    window.__maxLastInputEl = input;
 
                     input.focus();
                     try {
@@ -1453,7 +1512,7 @@ class WebBridgeManager(
                   var lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (typeof b.className === 'string' ? b.className : '')).toLowerCase();
                   return /voice|mic|record|emoji|attach|sticker|gif|голос|микрофон|запис|эмодзи|прикреп|файл|стикер/.test(lbl);
                 }
-                var btnSelectors = [
+                var explicitSendSelectors = [
                   'button[aria-label*="Отправить" i]',
                   'button[aria-label*="Send" i]',
                   'button[title*="Отправить" i]',
@@ -1462,34 +1521,37 @@ class WebBridgeManager(
                   'button.btn-send',
                   'button.chat-input__send',
                   'button.send-button',
-                  'button[type="submit"]',
+                  'button[type="submit"]'
+                ];
+                var genericSendSelectors = [
                   '.chat-input button:last-of-type',
                   'footer button:last-of-type'
                 ];
                 var btn = null;
-                for (var b = 0; b < btnSelectors.length; b++) {
-                  var candidate = document.querySelector(btnSelectors[b]);
+                var via = 'CLICK';
+                for (var b = 0; b < explicitSendSelectors.length; b++) {
+                  var candidate = document.querySelector(explicitSendSelectors[b]);
                   if (candidate && !candidate.disabled && candidate.offsetParent !== null && !isNonSendBtn(candidate)) {
                     btn = candidate;
                     break;
                   }
                 }
+                if (!btn) {
+                  for (var gb = 0; gb < genericSendSelectors.length; gb++) {
+                    var gCand = document.querySelector(genericSendSelectors[gb]);
+                    if (gCand && !gCand.disabled && gCand.offsetParent !== null && !isNonSendBtn(gCand)) {
+                      btn = gCand;
+                      via = 'GENERIC_CLICK';
+                      break;
+                    }
+                  }
+                }
                 if (btn) {
                   btn.click();
-                  return JSON.stringify({ ok: true, via: 'CLICK' });
+                  return JSON.stringify({ ok: true, via: via });
                 }
 
-                var inputSelectors = [
-                  '#editable-message-text',
-                  '[contenteditable="true"]:not([placeholder*="Поиск" i])',
-                  'textarea:not([placeholder*="Поиск" i])',
-                  '[role="textbox"]:not([placeholder*="Поиск" i])'
-                ];
-                var input = null;
-                for (var s = 0; s < inputSelectors.length; s++) {
-                  var el = document.querySelector(inputSelectors[s]);
-                  if (el) { input = el; break; }
-                }
+                var input = window.__maxLastInputEl || document.querySelector('#editable-message-text, [contenteditable="true"]:not([placeholder*="Поиск" i]), textarea:not([placeholder*="Поиск" i]), [role="textbox"]:not([placeholder*="Поиск" i])');
                 if (input) {
                   input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
                   input.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
@@ -1503,26 +1565,38 @@ class WebBridgeManager(
             })();
             """.trimIndent()
         )
-        val ok = clickRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true
+        val clickObj = clickRaw?.let(::decodeJsonObject)
+        val ok = clickObj?.optBoolean("ok", false) == true
         if (!ok) return null
-        delay(160)
-        // Verify input cleared so we don't report DOM success when clicking a wrong button
-        val clearedRaw = evaluateJs(
+        val via = clickObj?.optString("via").orEmpty()
+        delay(320)
+        // Verify on the exact input element (or newly rendered bubble) before deciding to fall back to WS
+        val verifyRaw = evaluateJs(
             wv,
             """
             (function(){
               try {
-                var input = document.querySelector('#editable-message-text, [contenteditable="true"]:not([placeholder*="Поиск" i]):not([placeholder*="Search" i]), textarea:not([placeholder*="Поиск" i])');
-                var left = input ? String('value' in input ? input.value : (input.textContent || '')).trim() : '';
-                if (left === $quotedText.trim()) return 'NOT_CLEARED';
-                return 'CLEARED';
+                var target = String($quotedText || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase();
+                var input = window.__maxLastInputEl || document.querySelector('#editable-message-text, [contenteditable="true"]:not([placeholder*="Поиск" i]):not([placeholder*="Search" i]), textarea:not([placeholder*="Поиск" i])');
+                var left = input ? String('value' in input ? input.value : (input.textContent || '')).replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase() : '';
+                if (!left || left !== target) return 'CLEARED';
+                var nodes = document.querySelectorAll('[data-message-id], [data-mid], [data-testid*="message-item" i], [class*="bubble" i], [class*="message-text" i], [class*="messageText" i]');
+                var start = Math.max(0, nodes.length - 12);
+                for (var i = start; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  if (el.__maxBridgePreSend) continue;
+                  var t = String(el.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase();
+                  if (t && target && (t === target || t.indexOf(target) >= 0)) return 'BUBBLE_ADDED';
+                }
+                return 'NOT_CLEARED';
               } catch(e) { return 'CLEARED'; }
             })();
             """.trimIndent()
         )
-        if (clearedRaw?.contains("NOT_CLEARED") == true) {
-            return null // Fallback to WebSocket
+        if (verifyRaw?.contains("NOT_CLEARED") == true && via != "CLICK") {
+            return null // Fallback to WebSocket only when Enter/generic click failed to deliver
         }
+        markNewlyAddedMaxDomBubblesSent(wv, text)
         return DirectSendResult(true, "Отправлено в MAX Web", "chat_id $cleanId (${text.length} симв.)")
     }
 
@@ -1534,6 +1608,18 @@ class WebBridgeManager(
         val cid = ++maxCidCounter
         val quotedId = JSONObject.quote(chatId.trim())
         val quotedText = JSONObject.quote(text)
+        evaluateJs(
+            wv,
+            """
+            (function(){
+              try{
+                if(typeof window.__maxBridgeMarkSent==='function')window.__maxBridgeMarkSent($quotedText);
+                var existing = document.querySelectorAll('[data-message-id], [data-mid], [data-testid*="message-item" i], [class*="bubble" i], [class*="message-text" i], [class*="messageText" i]');
+                for (var i = 0; i < existing.length; i++) { existing[i].__maxBridgePreSend = true; }
+              }catch(e){}
+            })();
+            """.trimIndent()
+        )
         val raw = evaluateJs(
             wv,
             """
@@ -1553,6 +1639,8 @@ class WebBridgeManager(
         val ok = obj?.optBoolean("ok", false) == true
         val reason = obj?.optString("reason").orEmpty()
         return if (ok) {
+            delay(300)
+            markNewlyAddedMaxDomBubblesSent(wv, text)
             DirectSendResult(true, "Отправлено в MAX Web", "chat_id $chatId (${text.length} симв.)")
         } else {
             val human = when (reason) {
@@ -1646,7 +1734,15 @@ class WebBridgeManager(
                     }catch(e){}
                     var ok=false;
                     try{ ok=document.execCommand('insertText',false,$quotedText); }catch(e){}
-                    if(!ok || !input.textContent){
+                    if(!ok || !input.textContent || !input.textContent.trim()){
+                      try{
+                        var dt = new DataTransfer();
+                        dt.setData('text/plain', $quotedText);
+                        var pasteEvt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+                        input.dispatchEvent(pasteEvt);
+                      }catch(e){}
+                    }
+                    if(!input.textContent || !input.textContent.trim()){
                       input.textContent=$quotedText;
                       try{
                         input.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:$quotedText}));
@@ -1658,7 +1754,8 @@ class WebBridgeManager(
                       }
                       try{ input.dispatchEvent(new Event('change',{bubbles:true})); }catch(e){}
                     }
-                    return JSON.stringify({ok:true});
+                    var hasContent = !!(input.textContent && input.textContent.trim().length > 0);
+                    return JSON.stringify({ok:hasContent, reason: hasContent ? '' : 'EMPTY_AFTER_INSERT'});
                   }catch(e){
                     return JSON.stringify({ok:false,reason:String(e||'ERR')});
                   }
@@ -1681,8 +1778,26 @@ class WebBridgeManager(
             """
             (function(){
               try{
-                var btn=document.querySelector('button.send, button.btn-send, .Composer button.send, .btn-send-container button, button[aria-label*="Send" i], button[aria-label*="Отправить" i], button[title*="Send" i], [data-testid="send-button"]');
-                if(btn && !btn.disabled){
+                function isNonSendBtn(b){
+                  var lbl=((b.getAttribute('aria-label')||'')+' '+(b.getAttribute('title')||'')+' '+(typeof b.className==='string'?b.className:'')).toLowerCase();
+                  return /record|voice|mic|emoji|attach|sticker|gif|голос|микрофон/.test(lbl);
+                }
+                var sendSelectors=[
+                  'button.send',
+                  'button.btn-send',
+                  '.Composer button.send',
+                  '.btn-send-container button',
+                  'button[aria-label*="Send" i]',
+                  'button[aria-label*="Отправить" i]',
+                  'button[title*="Send" i]',
+                  '[data-testid="send-button"]'
+                ];
+                var btn=null;
+                for(var s=0;s<sendSelectors.length;s++){
+                  var cand=document.querySelector(sendSelectors[s]);
+                  if(cand && !cand.disabled && !isNonSendBtn(cand)){btn=cand;break;}
+                }
+                if(btn){
                   btn.click();
                   return JSON.stringify({ok:true,via:'CLICK'});
                 }
@@ -1700,7 +1815,29 @@ class WebBridgeManager(
             })();
             """.trimIndent()
         )
-        val ok = clickRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true
+        val clickObj = clickRaw?.let(::decodeJsonObject)
+        var ok = clickObj?.optBoolean("ok", false) == true
+        val via = clickObj?.optString("via").orEmpty()
+        if (ok && via == "ENTER") {
+            delay(220)
+            val retryRaw = evaluateJs(
+                wv,
+                """
+                (function(){
+                  try{
+                    var input=document.querySelector('#editable-message-text, .input-message-input[contenteditable="true"], [contenteditable="true"][aria-label*="Message" i], [contenteditable="true"][aria-label*="Сообщение" i]');
+                    if(!input || !input.textContent || !input.textContent.trim()) return JSON.stringify({ok:true,cleared:true});
+                    input.focus();
+                    try{ input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:$quotedText})); }catch(e){}
+                    var btn=document.querySelector('button.send, button.btn-send, .Composer button.send, .btn-send-container button, button[aria-label*="Send" i], button[aria-label*="Отправить" i], button[title*="Send" i], [data-testid="send-button"]');
+                    if(btn && !btn.disabled){ btn.click(); return JSON.stringify({ok:true,cleared:false,retried:'CLICK'}); }
+                    return JSON.stringify({ok:false,cleared:false,reason:'TG_NOT_CLEARED'});
+                  }catch(e){ return JSON.stringify({ok:false,reason:String(e||'ERR')}); }
+                })();
+                """.trimIndent()
+            )
+            ok = retryRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true
+        }
         return if (ok) {
             DirectSendResult(true, "Отправлено в Telegram Web", "chat_id $cleanId (${text.length} симв.)")
         } else {
@@ -1746,7 +1883,7 @@ class WebBridgeManager(
         synchronized(targetEchoMap) {
             targetEchoMap[key] = now
             targetEchoMap[cKey] = now
-            val cutoff = now - 180_000L
+            val cutoff = now - WebBridgeLogic.ANTI_ECHO_TTL_MS
             val it = targetEchoMap.entries.iterator()
             while (it.hasNext()) {
                 if (it.next().value < cutoff) it.remove()
@@ -1764,9 +1901,9 @@ class WebBridgeManager(
         val now = System.currentTimeMillis()
         synchronized(targetEchoMap) {
             val ts = targetEchoMap[key]
-            if (ts != null && (now - ts) in 0..180_000L) return true
+            if (ts != null && (now - ts) in 0..WebBridgeLogic.ANTI_ECHO_TTL_MS) return true
             val cTs = targetEchoMap[cKey]
-            return cTs != null && (now - cTs) in 0..180_000L
+            return cTs != null && (now - cTs) in 0..WebBridgeLogic.ANTI_ECHO_TTL_MS
         }
     }
 
@@ -2504,8 +2641,11 @@ class WebBridgeManager(
                     var c = normBridgeCompact(s);
                     for (var k in window.__maxBridgeSentTexts) {
                       var entry = window.__maxBridgeSentTexts[k];
-                      if (!entry || now - entry.ts > 30000) { delete window.__maxBridgeSentTexts[k]; continue; }
+                      if (!entry || now - entry.ts > 25000) { delete window.__maxBridgeSentTexts[k]; continue; }
                       if ((n && entry.n === n) || (c && entry.c === c)) return true;
+                      if (entry.n && entry.n.length >= 2 && n && (n.endsWith(' ' + entry.n) || n.startsWith(entry.n + ' '))) return true;
+                      if (entry.n && entry.n.length >= 4 && n && (n.endsWith(entry.n) || n.indexOf(entry.n) >= 0)) return true;
+                      if (entry.c && entry.c.length >= 4 && c && (c.endsWith(entry.c) || c.indexOf(entry.c) >= 0)) return true;
                     }
                   } catch (e) {}
                   return false;

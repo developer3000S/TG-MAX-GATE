@@ -67,16 +67,16 @@ class WebBridgeLogicTest {
         assertTrue(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 1_000L))
         assertTrue(WebBridgeLogic.isEcho(map, dir, "1234", text, t0 + 1_000L))
         assertTrue(WebBridgeLogic.isEcho(map, dir, "https://web.max.ru/-1001234", text, t0 + 1_000L))
-        // Duplicate detected near boundary (179 seconds)
-        assertTrue(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 179_000L))
-        // Not an echo after 181 seconds (TTL 180s expired)
-        assertFalse(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 181_000L))
+        // Duplicate detected near boundary (24 seconds)
+        assertTrue(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 24_000L))
+        // Not an echo after 26 seconds (TTL 25s expired)
+        assertFalse(WebBridgeLogic.isEcho(map, dir, chatId, text, t0 + 26_000L))
 
         // Different text is not an echo
         assertFalse(WebBridgeLogic.isEcho(map, dir, chatId, "Другой текст", t0 + 1_000L))
 
         // Prune removes expired entry
-        WebBridgeLogic.pruneAntiEcho(map, t0 + 185_000L)
+        WebBridgeLogic.pruneAntiEcho(map, t0 + 30_000L)
         assertFalse(map.containsKey(key))
     }
 
