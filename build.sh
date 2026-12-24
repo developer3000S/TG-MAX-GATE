@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+[[ -f .env ]] && set -a && source .env && set +a || true
 
 # Скрипт сборки APK (debug и release) для TG-MAX Шлюз.
 # Использование:
@@ -43,6 +44,8 @@ build_debug() {
   ./gradlew :app:assembleDebug
   if [[ -f "$DEBUG_APK" ]]; then
     echo "OK: Debug APK готов -> $DEBUG_APK"
+    cp "$DEBUG_APK" "TG-MAX-GATE-debug.apk"
+    echo "  -> TG-MAX-GATE-debug.apk"
   else
     echo "Ошибка: файл $DEBUG_APK не создан." >&2
     exit 1
@@ -71,6 +74,8 @@ build_release() {
   ./gradlew :app:assembleRelease
   if [[ -f "$RELEASE_APK" ]]; then
     echo "OK: Release APK готов -> $RELEASE_APK"
+    cp "$RELEASE_APK" "TG-MAX-GATE-release.apk"
+    echo "  -> TG-MAX-GATE-release.apk"
   else
     echo "Ошибка: файл $RELEASE_APK не создан." >&2
     return 1
