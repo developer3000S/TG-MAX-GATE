@@ -46,7 +46,7 @@ class GatewayRepository(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    private var cachedAllowedHosts: Set<String> = setOf("platform-api2.max.ru", "api.telegram.org")
+    private var cachedAllowedHosts: Set<String> = setOf("web.max.ru", "web.telegram.org", "api.telegram.org")
     @Volatile
     private var cachedBlockedPatterns: Set<String> = setOf(
         "tracker-api.vk-analytics.ru",
@@ -183,7 +183,7 @@ class GatewayRepository(
         )
         db.dlqDao().update(updated)
         val detail = if (entry.direction == "MAX_TO_TG") {
-            "Помечено к повторному скачиванию через GET /messages/${entry.sourceMessageId} (без хранения тела)"
+            "Помечено для повторной пересылки из MAX Web (id ${entry.sourceMessageId}, без хранения тела)"
         } else {
             "Для источника Telegram повторное скачивание недоступно — ожидается повтор от отправителя"
         }
@@ -387,30 +387,8 @@ class GatewayRepository(
         )
     }
 
-    suspend fun checkMaxSubscription(settings: GatewaySettings): EndpointCheckResult {
-        val res = networkClient.checkMaxBotSubscription(settings.maxBotToken, settings.maxWebhookUrl)
-        logAudit(
-            action = "CHECK_MAX_SUB",
-            target = res.host,
-            detail = "${res.summary} (${res.latencyMs} мс)",
-            severity = if (res.ok) "INFO" else "WARN"
-        )
-        return res
-    }
-
-    suspend fun resubscribeMax(settings: GatewaySettings): EndpointCheckResult {
-        val res = networkClient.resubscribeMaxWebhook(
-            token = settings.maxBotToken,
-            webhookUrl = settings.maxWebhookUrl,
-            webhookSecret = settings.maxWebhookSecret
-        )
-        logAudit(
-            action = "MAX_RESUBSCRIBE",
-            target = settings.maxWebhookUrl.ifBlank { res.host },
-            detail = res.summary,
-            severity = if (res.ok) "INFO" else "WARN"
-        )
-        return res
+    suspend fun setSessionLoggedIn(target: MessengerTarget, loggedIn: Boolean) {
+        settingsStore.setSessionLoggedIn(target, loggedIn)
     }
 
     suspend fun checkTelegramWebhook(settings: GatewaySettings): EndpointCheckResult {
@@ -433,20 +411,6 @@ class GatewayRepository(
             detail = "${res.summary} (${res.latencyMs} мс)",
             severity = if (res.ok) "INFO" else "WARN"
         )
-        return res
-    }
-
-    suspend fun discoverMaxChats(settings: GatewaySettings): ChatDiscoveryResult {
-        val res = networkClient.discoverMaxChats(settings.maxBotToken)
-        if (res.chats.isNotEmpty()) {
-            saveDiscoveredChats(res.chats)
-            logAudit(
-                action = "DISCOVER_MAX_CHATS",
-                target = "platform-api2.max.ru",
-                detail = "Обнаружено метаданных чатов MAX: ${res.chats.size}",
-                severity = "INFO"
-            )
-        }
         return res
     }
 

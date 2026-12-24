@@ -53,6 +53,11 @@ abstract class GatewayDatabase : RoomDatabase() {
         }
 
         private suspend fun ensureSeeded(db: GatewayDatabase) {
+            runCatching {
+                val sqlDb = db.openHelper.writableDatabase
+                sqlDb.execSQL("DELETE FROM egress_rules WHERE pattern = 'platform-api2.max.ru'")
+                sqlDb.execSQL("DELETE FROM checklist_items WHERE id IN ('max_1','max_2','max_3','max_4','max_5')")
+            }
             if (db.egressRuleDao().count() == 0) {
                 db.egressRuleDao().insertAll(SpecSeedData.egressRules)
             }

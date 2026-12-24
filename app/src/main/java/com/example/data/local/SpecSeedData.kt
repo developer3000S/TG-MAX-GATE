@@ -21,12 +21,6 @@ object SpecSeedData {
             ruleType = "ALLOW"
         ),
         EgressRuleEntity(
-            pattern = "platform-api2.max.ru",
-            port = "443/tcp",
-            purpose = "Официальный MAX Bot API (нужен CA Минцифры)",
-            ruleType = "ALLOW"
-        ),
-        EgressRuleEntity(
             pattern = "api.telegram.org",
             port = "443/tcp",
             purpose = "Официальный Telegram Bot API",
@@ -107,28 +101,28 @@ object SpecSeedData {
         ),
         FallbackPolicyEntity(
             messageType = "Фото",
-            tgToMaxRule = "tmpfs → POST /uploads (type=image) → attachment",
+            tgToMaxRule = "Веб-клиент / буфер → отправка изображения",
             maxToTgRule = "tmpfs → sendPhoto",
             mode = "PROXY",
             isLossy = false
         ),
         FallbackPolicyEntity(
             messageType = "Документ",
-            tgToMaxRule = "uploads (type=file), до 4 ГБ; больше → dropped",
+            tgToMaxRule = "Пересылка файла (крупные файлы → ссылка)",
             maxToTgRule = "Cloud Bot API ≤ 50 МБ (локальный сервер до 2 ГБ)",
             mode = "PROXY",
             isLossy = false
         ),
         FallbackPolicyEntity(
             messageType = "Видео",
-            tgToMaxRule = "uploads (type=video); ретрай при attachment.not.ready / movie.not.owner",
+            tgToMaxRule = "Пересылка видео через веб-клиент / приложение",
             maxToTgRule = "tmpfs → sendVideo",
             mode = "PROXY",
             isLossy = false
         ),
         FallbackPolicyEntity(
             messageType = "Аудио / Голосовые",
-            tgToMaxRule = "OGG/OPUS → ffmpeg при необходимости → uploads (type=audio)",
+            tgToMaxRule = "OGG/OPUS → аудиофайл или голосовое",
             maxToTgRule = "sendVoice / sendAudio (не-OGG → ffmpeg)",
             mode = "FALLBACK",
             isLossy = true
@@ -184,7 +178,7 @@ object SpecSeedData {
         ),
         FallbackPolicyEntity(
             messageType = "Редактирование / удаление",
-            tgToMaxRule = "PUT/DELETE /messages; старше 24 ч → [исправление] / [удалено]",
+            tgToMaxRule = "Старше 24 ч → пометка [исправление] / [удалено]",
             maxToTgRule = "editMessageText / deleteMessage",
             mode = "FALLBACK",
             isLossy = true
@@ -206,13 +200,10 @@ object SpecSeedData {
     )
 
     val checklistItems: List<ChecklistItemEntity> = listOf(
-        ChecklistItemEntity("max_1", "MAX", "Бот MAX прошёл модерацию, токен получен, права read_all_messages + write выданы", "Рев. 2.0 §14"),
-        ChecklistItemEntity("max_2", "MAX", "Подписка POST /subscriptions активна, заголовок X-Max-Bot-Api-Secret проверяется", "Рев. 2.0 §6.2"),
-        ChecklistItemEntity("max_3", "MAX", "Watchdog переподписки (8 ч автоотписки) проверен, интервал 15 мин", "Рев. 2.0 §7.4"),
-        ChecklistItemEntity("max_4", "MAX", "Ошибки MAX классифицируются по code при HTTP 200 success:false", "Рев. 2.0 §11"),
-        ChecklistItemEntity("max_5", "MAX", "Определены фактические CDN-хосты POST /uploads для egress-allowlist", "Рев. 3.0 §6.4"),
-        ChecklistItemEntity("sec_1", "SECURITY", "Оба webhook на HTTPS:443 (TLS 1.3), CA Минцифры в trust store", "Рев. 3.0 §3.4"),
-        ChecklistItemEntity("sec_2", "SECURITY", "Лимит исходящих в MAX ≤ 20 rps, Redis maxmemory-policy noeviction", "Рев. 2.0 §7.2"),
+        ChecklistItemEntity("web_1", "MAX", "Выполнен вход в официальную веб-сессию MAX Web (web.max.ru)", "Веб-вход"),
+        ChecklistItemEntity("web_2", "MAX", "Чаты и группы MAX считаны в локальную базу связок (без тел сообщений)", "Веб-вход"),
+        ChecklistItemEntity("sec_1", "SECURITY", "Webhook Telegram на HTTPS:443 (TLS 1.3), CA Минцифры установлен при необходимости", "Рев. 3.0 §3.4"),
+        ChecklistItemEntity("sec_2", "SECURITY", "Лимит исходящих ≤ 20 rps, Redis maxmemory-policy noeviction", "Рев. 2.0 §7.2"),
         ChecklistItemEntity("sec_3", "SECURITY", "VPS: LUKS, firewall (443 + WireGuard), non-root read_only контейнеры", "Рев. 2.0 §6.1"),
         ChecklistItemEntity("sec_4", "SECURITY", "Админ-панель слушает только WireGuard (10.8.0.0/24), пароль + TOTP", "Рев. 2.0 §8"),
         ChecklistItemEntity("sec_5", "SECURITY", "В репозитории нет спекулятивных endpoint'ов (POST /api/, mtproto://, max.ru/ws)", "Рев. 3.0 §6.3"),

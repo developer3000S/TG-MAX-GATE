@@ -1,6 +1,6 @@
 # TG-MAX Шлюз (Android)
 
-Android-приложение для работы с **MAX** и **Telegram** из одного интерфейса, безопасной пересылки сообщений без хранения истории и опционального администрирования Bot API-шлюза (Ревизия 3.0).
+Android-приложение для работы с **MAX** и **Telegram** из одного интерфейса, безопасной пересылки сообщений без хранения истории и опционального подключения Telegram Bot API / VPS (Ревизия 3.0).
 
 ## Основные возможности
 
@@ -13,11 +13,11 @@ Android-приложение для работы с **MAX** и **Telegram** из
   - Автоматическая конвертация разметки **Telegram → MAX** (подчёркивание, деградация спойлеров/цитат/кастомных эмодзи) и разбиение длинных сообщений **4096 → 4000 символов** с суффиксом `(1/N)`.
   - Прямая передача в установленные приложения MAX (`ru.oneme.app`) и Telegram (`org.telegram.messenger`, `org.thunderdog.challegram`) либо через системный выбор приложений.
   - Содержимое переписки не сохраняется в базе данных — в аудит попадают только направление, длина, число частей и SHA-256-префикс.
-- **Опциональная консоль Bot API / VPS (Ревизия 3.0):**
+- **Опциональная консоль Telegram Bot API / VPS (Ревизия 3.0):**
   - Связки чатов (`chat_mappings`) с поиском, фильтрами и генератором link-кодов для диалогов `user↔бот`.
-  - Проверка подписок Watchdog для `https://platform-api2.max.ru/` (`GET/POST /subscriptions`, заголовок `Authorization`, учёт `HTTP 200 + success:false`) и `https://api.telegram.org/` (`getWebhookInfo`), а также `/health` на VPS через WireGuard.
-  - Очередь метаданных **DLQ** и классификатор ошибок (`attachment.not.ready`, `movie.not.owner`, `chat.denied`, `429`, `proto.payload`) без хранения тел сообщений.
-  - **Egress-фильтр** `deny-by-default` с allowlist (включая `web.max.ru`, `web.telegram.org`, `platform-api2.max.ru`, `api.telegram.org`) и явной блокировкой телеметрии (`tracker-api.vk-analytics.ru`, `*.rustore.ru`, `sdk-api.apptracer.ru`, `*.firebaseio.com`, `fcm.googleapis.com`, `dns.google`).
+  - Проверка подписок Watchdog для `https://api.telegram.org/` (`getWebhookInfo`), а также `/health` на VPS через WireGuard.
+  - Очередь метаданных **DLQ** и классификатор ошибок без хранения тел сообщений.
+  - **Egress-фильтр** `deny-by-default` с allowlist (включая `web.max.ru`, `web.telegram.org`, `api.telegram.org`) и явной блокировкой телеметрии (`tracker-api.vk-analytics.ru`, `*.rustore.ru`, `sdk-api.apptracer.ru`, `*.firebaseio.com`, `fcm.googleapis.com`, `dns.google`).
   - Интерактивная матрица fallback (16 типов сообщений), чек-лист готовности к production и экспорт журнала аудита (`admin_audit_log`).
 
 ## Технологический стек
@@ -86,4 +86,4 @@ export KEY_PASSWORD=пароль_ключа
 
 - В проекте отсутствуют спекулятивные или неофициальные endpoint'ы (`POST /api/`, `mtproto://`, `max.ru/ws`).
 - WebView работает с отключённым доступом к файлам (`allowFileAccess = false`, `allowContentAccess = false`), запрещённым смешанным контентом (`MIXED_CONTENT_NEVER_ALLOW`) и строгим allowlist доменов авторизации MAX/Telegram.
-- Проверка TLS никогда не обходится; для работы с `platform-api2.max.ru` и `web.max.ru` на некоторых устройствах может потребоваться установка корневого сертификата Минцифры (Russian Trusted CA).
+- Проверка TLS никогда не обходится; для работы с `web.max.ru` на некоторых устройствах может потребоваться установка корневого сертификата Минцифры (Russian Trusted CA).

@@ -75,14 +75,16 @@ fun ChatPickerSheetContent(
 
     val filteredChats = remember(chats, searchQuery, typeFilter) {
         val q = searchQuery.trim().lowercase()
-        chats.filter { chat ->
-            val matchesType = typeFilter == "ALL" || chat.chatType == typeFilter
-            val matchesQuery = q.isEmpty() ||
-                chat.title.lowercase().contains(q) ||
-                chat.id.lowercase().contains(q) ||
-                chat.detail.lowercase().contains(q)
-            matchesType && matchesQuery
-        }
+        chats
+            .distinctBy { it.id }
+            .filter { chat ->
+                val matchesType = typeFilter == "ALL" || chat.chatType == typeFilter
+                val matchesQuery = q.isEmpty() ||
+                    chat.title.lowercase().contains(q) ||
+                    chat.id.lowercase().contains(q) ||
+                    chat.detail.lowercase().contains(q)
+                matchesType && matchesQuery
+            }
     }
 
     val platformLabel = if (platform == MessengerTarget.MAX) "MAX" else "Telegram"
@@ -157,7 +159,7 @@ fun ChatPickerSheetContent(
                 body = errorNote,
                 tone = BadgeTone.WARNING
             )
-        } else if (!statusNote.isNullOrBlank()) {
+        } else if (!statusNote.isNullOrBlank() && chats.isEmpty()) {
             InfoBanner(
                 icon = Icons.Outlined.Info,
                 title = "Источник списка",
@@ -230,7 +232,11 @@ fun ChatPickerSheetContent(
                     )
                     Text(
                         text = if (chats.isEmpty()) {
-                            "Откройте веб-сессию $platformLabel и войдите в аккаунт — список групп и каналов появится автоматически. Также можно задать токен бота в Настройках или ввести ID ниже."
+                            if (platform == MessengerTarget.MAX) {
+                                "Откройте веб-сессию MAX Web и войдите в аккаунт — список групп и каналов считается автоматически и сохранится локально. Также можно ввести ID вручную ниже."
+                            } else {
+                                "Откройте веб-сессию Telegram и войдите в аккаунт — список групп и каналов появится автоматически. Также можно задать токен бота в Настройках или ввести ID ниже."
+                            }
                         } else {
                             "Сбросьте фильтр или измените поисковый запрос."
                         },
@@ -260,7 +266,10 @@ fun ChatPickerSheetContent(
                                     .height(48.dp)
                                     .testTag("chat_picker_retry_api_button")
                             ) {
-                                Text("Из Bot API", maxLines = 1)
+                                Text(
+                                    if (platform == MessengerTarget.MAX) "Обновить" else "Из Bot API",
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -307,9 +316,9 @@ fun ChatPickerSheetContent(
             )
             Button(
                 onClick = {
-                    val trimmed = manualId.trim()
-                    if (trimmed.isNotEmpty()) {
-                        onApplyManualId(trimmed)
+                    val normalized = normalizeManualChatId(platform, manualId)
+                    if (normalized.isNotEmpty()) {
+                        onApplyManualId(normalized)
                     }
                 },
                 enabled = manualId.trim().isNotEmpty(),
@@ -321,6 +330,28 @@ fun ChatPickerSheetContent(
             }
         }
     }
+}
+
+private fun normalizeManualChatId(platform: MessengerTarget, raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    if (platform == MessengerTarget.MAX && trimmed.contains("max.ru", ignoreCase = true)) {
+        val match = Regex("""/(?:chat|chats|c)/(-?\d{4,22}|@[A-Za-z0-9_]{3,})|web\.max\.ru/(-?\d{4,22})""").find(trimmed)
+        val extracted = match?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
+        if (!extracted.isNullOrBlank()) return extracted
+    }
+    if (platform == MessengerTarget.TELEGRAM && (trimmed.contains("web.telegram.org", ignoreCase = true) || trimmed.contains("t.me/", ignoreCase = true))) {
+        val match = Regex("""#(-?\d{4,22}|@[A-Za-z0-9_]{3,})|t\.me/([A-Za-z0-9_]{3,})""").find(trimmed)
+        val extracted = match?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
+        if (!extracted.isNullOrBlank()) {
+            return if (trimmed.contains("t.me/", ignoreCase = true) && !extracted.startsWith("@") && !extracted.startsWith("-")) {
+                "@$extracted"
+            } else {
+                extracted
+            }
+        }
+    }
+    return trimmed
 }
 
 @Composable
@@ -358,6 +389,7 @@ private fun ChatPickerRow(
         ),
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 56.dp)
             .testTag("chat_picker_item_${chat.id}")
     ) {
         Row(

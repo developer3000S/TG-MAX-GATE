@@ -226,7 +226,6 @@ fun GatewayApp(
                         GatewayTab.DASHBOARD -> DashboardScreen(
                             state = state,
                             onRunWatchdog = viewModel::runWatchdogChecks,
-                            onResubscribeMax = viewModel::resubscribeMax,
                             onRunPurge = viewModel::runPurgeJob,
                             onOpenWebSession = { target ->
                                 activeWebTarget = target
@@ -262,7 +261,9 @@ fun GatewayApp(
                                 relaySheetOpen = true
                             },
                             onLogSessionEvent = viewModel::logSessionEvent,
-                            onChatsDiscovered = viewModel::mergeWebSessionChats
+                            onChatsDiscovered = viewModel::mergeWebSessionChats,
+                            onSessionAuthDetected = viewModel::onSessionAuthDetected,
+                            onCookiesCleared = viewModel::onSessionCookiesCleared
                         )
                         GatewayTab.MAPPINGS -> MappingsScreen(
                             mappings = state.mappings,

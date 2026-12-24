@@ -186,7 +186,7 @@ private fun EgressTab(
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            "platform-api2.max.ru",
+                            "web.max.ru",
                             "tracker-api.vk-analytics.ru",
                             "fcm.googleapis.com",
                             "cdn.example.ru"

@@ -37,7 +37,6 @@ data class GatewayUiState(
     val fallbackPolicies: List<FallbackPolicyEntity> = emptyList(),
     val checklistItems: List<ChecklistItemEntity> = emptyList(),
     val settings: GatewaySettings = GatewaySettings(),
-    val maxCheckResult: EndpointCheckResult? = null,
     val tgCheckResult: EndpointCheckResult? = null,
     val vpsCheckResult: EndpointCheckResult? = null,
     val egressTestOutcome: EgressTestOutcome? = null,
@@ -62,7 +61,7 @@ data class GatewayUiState(
     val checklistProgress: Float
         get() = if (checklistItems.isEmpty()) 0f else checklistDoneCount.toFloat() / checklistItems.size
     val isConfigured: Boolean
-        get() = settings.maxBotToken.isNotBlank() || settings.tgBotToken.isNotBlank() || settings.vpsBaseUrl.isNotBlank()
+        get() = settings.tgBotToken.isNotBlank() || settings.vpsBaseUrl.isNotBlank()
 }
 
 private data class DataBundle(
@@ -79,7 +78,6 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         settingsStore = GatewaySettingsStore(application)
     )
 
-    private val _maxCheck = MutableStateFlow<EndpointCheckResult?>(null)
     private val _tgCheck = MutableStateFlow<EndpointCheckResult?>(null)
     private val _vpsCheck = MutableStateFlow<EndpointCheckResult?>(null)
     private val _egressTest = MutableStateFlow<EgressTestOutcome?>(null)
@@ -93,8 +91,8 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     private val _maxDiscoveryError = MutableStateFlow<String?>(null)
     private val _tgDiscoveryStatus = MutableStateFlow<String?>(null)
     private val _tgDiscoveryError = MutableStateFlow<String?>(null)
-    private val _maxLoggedIn = MutableStateFlow(checkDomainHasCookies("https://web.max.ru/"))
-    private val _tgLoggedIn = MutableStateFlow(checkDomainHasCookies("https://web.telegram.org/a/"))
+    private val _maxLoggedIn = MutableStateFlow(checkMaxCookies())
+    private val _tgLoggedIn = MutableStateFlow(checkTgCookies())
 
     private val dataBundle = combine(
         repository.mappings,
@@ -109,11 +107,10 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     private val metaBundle = combine(
         repository.checklistItems,
         repository.settings,
-        _maxCheck,
         _tgCheck,
         _vpsCheck
-    ) { checklist, settings, maxRes, tgRes, vpsRes ->
-        MetaBundle(checklist, settings, maxRes, tgRes, vpsRes)
+    ) { checklist, settings, tgRes, vpsRes ->
+        MetaBundle(checklist, settings, tgRes, vpsRes)
     }
 
     private val transientBundle = combine(
@@ -169,7 +166,6 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
             fallbackPolicies = data.fallback,
             checklistItems = meta.checklist,
             settings = meta.settings,
-            maxCheckResult = meta.maxRes,
             tgCheckResult = meta.tgRes,
             vpsCheckResult = meta.vpsRes,
             egressTestOutcome = trans.egressTest,
@@ -184,8 +180,8 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
             maxDiscoveryError = maxDisc.errorNote,
             tgDiscoveryStatus = tgDisc.statusNote,
             tgDiscoveryError = tgDisc.errorNote,
-            maxSessionLoggedIn = maxDisc.loggedIn || mergedMax.any { it.source == ChatSource.WEB_SESSION },
-            tgSessionLoggedIn = tgDisc.loggedIn || mergedTg.any { it.source == ChatSource.WEB_SESSION }
+            maxSessionLoggedIn = meta.settings.maxWebLoggedIn || maxDisc.loggedIn || mergedMax.any { it.source == ChatSource.WEB_SESSION },
+            tgSessionLoggedIn = meta.settings.tgWebLoggedIn || tgDisc.loggedIn || mergedTg.any { it.source == ChatSource.WEB_SESSION }
         )
     }.stateIn(
         scope = viewModelScope,
@@ -196,7 +192,6 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     private data class MetaBundle(
         val checklist: List<ChecklistItemEntity>,
         val settings: GatewaySettings,
-        val maxRes: EndpointCheckResult?,
         val tgRes: EndpointCheckResult?,
         val vpsRes: EndpointCheckResult?
     )
@@ -216,16 +211,45 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         val errorNote: String?
     )
 
-    private fun checkDomainHasCookies(url: String): Boolean {
-        return runCatching {
-            val cookies = CookieManager.getInstance().getCookie(url)
-            !cookies.isNullOrBlank()
-        }.getOrDefault(false)
+    private fun checkMaxCookies(): Boolean {
+        return listOf("https://web.max.ru/", "https://max.ru/", "https://oneme.ru/").any { url ->
+            runCatching { !CookieManager.getInstance().getCookie(url).isNullOrBlank() }.getOrDefault(false)
+        }
+    }
+
+    private fun checkTgCookies(): Boolean {
+        return listOf("https://web.telegram.org/a/", "https://web.telegram.org/", "https://telegram.org/").any { url ->
+            runCatching { !CookieManager.getInstance().getCookie(url).isNullOrBlank() }.getOrDefault(false)
+        }
     }
 
     fun refreshSessionLoginStatus() {
-        _maxLoggedIn.value = checkDomainHasCookies(MessengerTarget.MAX.webUrl)
-        _tgLoggedIn.value = checkDomainHasCookies(MessengerTarget.TELEGRAM.webUrl)
+        _maxLoggedIn.value = checkMaxCookies()
+        _tgLoggedIn.value = checkTgCookies()
+    }
+
+    fun onSessionAuthDetected(target: MessengerTarget, loggedIn: Boolean) {
+        val currentFlag = if (target == MessengerTarget.MAX) _maxLoggedIn.value else _tgLoggedIn.value
+        val persistedFlag = if (target == MessengerTarget.MAX) uiState.value.settings.maxWebLoggedIn else uiState.value.settings.tgWebLoggedIn
+        if (target == MessengerTarget.MAX) {
+            _maxLoggedIn.value = loggedIn
+        } else {
+            _tgLoggedIn.value = loggedIn
+        }
+        if (loggedIn != persistedFlag || loggedIn != currentFlag) {
+            viewModelScope.launch {
+                repository.setSessionLoggedIn(target, loggedIn)
+            }
+        }
+    }
+
+    fun onSessionCookiesCleared() {
+        _maxLoggedIn.value = false
+        _tgLoggedIn.value = false
+        viewModelScope.launch {
+            repository.setSessionLoggedIn(MessengerTarget.MAX, false)
+            repository.setSessionLoggedIn(MessengerTarget.TELEGRAM, false)
+        }
     }
 
     fun clearSnackbar() {
@@ -281,7 +305,7 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             repository.retryDlqEntry(entry)
             _snackbar.value = if (entry.direction == "MAX_TO_TG") {
-                "Запрошена переотправка через GET /messages"
+                "Помечено для повторной пересылки из MAX Web"
             } else {
                 "TG-источник: повторное скачивание невозможно"
             }
@@ -360,26 +384,13 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _isChecking.value = true
             _lastWatchdog.value = System.currentTimeMillis()
-            val maxRes = repository.checkMaxSubscription(settings)
             val tgRes = repository.checkTelegramWebhook(settings)
-            _maxCheck.value = maxRes
             _tgCheck.value = tgRes
             if (settings.vpsBaseUrl.isNotBlank()) {
                 _vpsCheck.value = repository.checkVpsHealth(settings)
             }
             _isChecking.value = false
             _snackbar.value = "Проверка Watchdog завершена"
-        }
-    }
-
-    fun resubscribeMax() {
-        val settings = uiState.value.settings
-        viewModelScope.launch {
-            _isChecking.value = true
-            val res = repository.resubscribeMax(settings)
-            _maxCheck.value = res
-            _isChecking.value = false
-            _snackbar.value = res.summary
         }
     }
 
@@ -399,6 +410,7 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     fun mergeWebSessionChats(target: MessengerTarget, discovered: List<DiscoveredChat>, isManual: Boolean) {
         refreshSessionLoginStatus()
         if (discovered.isNotEmpty()) {
+            onSessionAuthDetected(target, true)
             viewModelScope.launch {
                 repository.saveDiscoveredChats(discovered)
             }
@@ -407,22 +419,20 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
             _snackbar.value = if (discovered.isNotEmpty()) {
                 "Сохранено чатов ${target.title}: ${discovered.size} (без текстов сообщений)"
             } else {
-                "Чаты ${target.title} не найдены. Войдите в аккаунт и прокрутите список чатов."
+                "Чаты ${target.title} пока не обнаружены. Откройте список чатов и прокрутите его вниз."
             }
         }
     }
 
     fun refreshAvailableMaxChats() {
-        val settings = uiState.value.settings
-        if (_isDiscoveringMax.value) return
-        viewModelScope.launch {
-            _isDiscoveringMax.value = true
-            _maxDiscoveryError.value = null
-            val res = repository.discoverMaxChats(settings)
-            _maxDiscoveryStatus.value = res.statusNote.ifBlank { null }
-            _maxDiscoveryError.value = res.errorNote
-            _isDiscoveringMax.value = false
+        val count = uiState.value.availableMaxChats.size
+        _maxDiscoveryError.value = null
+        _maxDiscoveryStatus.value = if (count > 0) {
+            "Список MAX загружен из веб-сессии и сохранённых связок ($count)."
+        } else {
+            "Откройте MAX Web во вкладке «Сессии», войдите в аккаунт и при необходимости нажмите «⋮ → Считать чаты в связки»."
         }
+        _isDiscoveringMax.value = false
     }
 
     fun refreshAvailableTgChats() {

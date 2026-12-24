@@ -143,19 +143,19 @@ object GatewayLogic {
             )
             normalizedCode == "attachment.not.ready" -> ErrorClassification(
                 MessageErrorClass.RETRYABLE,
-                "Медиафайл ещё обрабатывается на стороне MAX",
-                "Повторить POST /messages после паузы"
+                "Медиафайл ещё обрабатывается на сервере",
+                "Повторить отправку после паузы"
             )
             normalizedCode == "errors.process.attachment.movie.not.owner" -> ErrorClassification(
                 MessageErrorClass.RETRYABLE,
-                "Известный дефект обработки видео в MAX",
-                "Повторная загрузка через POST /uploads"
+                "Ошибка обработки видеовложения",
+                "Повторить загрузку видео"
             )
             normalizedCode in setOf("chat.denied", "not.found", "dialog.not.found", "forbidden") ->
                 ErrorClassification(
                     MessageErrorClass.PERMANENT,
                     "Нет прав или чат недоступен ($normalizedCode)",
-                    "Перенос в DLQ без автоповтора; проверить права бота"
+                    "Перенос в DLQ без автоповтора; проверить доступ к чату"
                 )
             normalizedCode == "proto.payload" || httpStatus == 400 -> ErrorClassification(
                 MessageErrorClass.PERMANENT,
@@ -169,7 +169,7 @@ object GatewayLogic {
             )
             httpStatus == 200 && normalizedCode.isNotEmpty() -> ErrorClassification(
                 MessageErrorClass.RETRYABLE,
-                "MAX вернул HTTP 200 с success:false ($normalizedCode)",
+                "API вернул HTTP 200 с success:false ($normalizedCode)",
                 "Классифицировано по полю code (не по HTTP-статусу)"
             )
             else -> ErrorClassification(

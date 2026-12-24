@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -252,7 +253,7 @@ private fun EmptyMappingsView(
             text = if (isFiltered) {
                 "Попробуйте сбросить фильтр или изменить поисковый запрос."
             } else {
-                "Добавьте связку между групповым чатом MAX (бот-администратор) и группой Telegram либо диалогом user↔бот."
+                "Добавьте связку между группой или каналом MAX Web и чатом Telegram."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -435,6 +436,73 @@ private fun MappingEditorSheet(
     var validationError by remember { mutableStateOf<String?>(null) }
     var pickerTarget by remember { mutableStateOf<MessengerTarget?>(null) }
 
+    // Keep picker outside verticalScroll and inside the same ModalBottomSheet to prevent
+    // nested ModalBottomSheet touch/hit-testing failures when selecting MAX or Telegram chats.
+    BackHandler(enabled = pickerTarget != null) {
+        pickerTarget = null
+    }
+
+    val activePickerTarget = pickerTarget
+    if (activePickerTarget != null) {
+        val isMax = activePickerTarget == MessengerTarget.MAX
+        ChatPickerSheetContent(
+            platform = activePickerTarget,
+            chats = if (isMax) availableMaxChats else availableTgChats,
+            selectedId = if (isMax) maxChatId else tgChatId,
+            isLoading = if (isMax) isDiscoveringMax else isDiscoveringTg,
+            statusNote = if (isMax) maxDiscoveryStatus else tgDiscoveryStatus,
+            errorNote = if (isMax) maxDiscoveryError else tgDiscoveryError,
+            onRefresh = { if (isMax) onRefreshMaxChats() else onRefreshTgChats() },
+            onSelectChat = { chat ->
+                if (isMax) {
+                    maxChatId = chat.id
+                    selectedMaxTitle = chat.title
+                } else {
+                    tgChatId = chat.id
+                    selectedTgTitle = chat.title
+                }
+                if (title.isBlank() && chat.title.isNotBlank()) {
+                    title = chat.title
+                }
+                chatType = chat.chatType
+                validationError = null
+                pickerTarget = null
+            },
+            onApplyManualId = { id ->
+                if (isMax) {
+                    maxChatId = id
+                    selectedMaxTitle = null
+                } else {
+                    tgChatId = id
+                    selectedTgTitle = null
+                }
+                validationError = null
+                pickerTarget = null
+            },
+            onOpenWebSession = {
+                pickerTarget = null
+                onOpenWebSession(activePickerTarget)
+            },
+            onDismiss = { pickerTarget = null }
+        )
+        return
+    }
+
+    val resolvedMaxHelper = selectedMaxTitle
+        ?: availableMaxChats.firstOrNull { it.id == maxChatId }?.title
+        ?: if (availableMaxChats.isNotEmpty()) {
+            "Доступно чатов MAX: ${availableMaxChats.size} — нажмите для выбора"
+        } else {
+            "Нажмите, чтобы выбрать из MAX Web или ввести ID вручную"
+        }
+    val resolvedTgHelper = selectedTgTitle
+        ?: availableTgChats.firstOrNull { it.id == tgChatId }?.title
+        ?: if (availableTgChats.isNotEmpty()) {
+            "Доступно чатов Telegram: ${availableTgChats.size} — нажмите для выбора"
+        } else {
+            "Нажмите, чтобы выбрать из Telegram Web, Bot API или ввести вручную"
+        }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -451,8 +519,8 @@ private fun MappingEditorSheet(
 
         InfoBanner(
             icon = Icons.Outlined.AdminPanelSettings,
-            title = "Требование MAX Bot API",
-            body = "Боту MAX необходимы права администратора read_all_messages + write. Личные чаты user↔user недоступны в Режиме A.",
+            title = "Выбор чатов из веб-сессий",
+            body = "Чаты MAX и Telegram подтягиваются автоматически после входа во вкладке «Сессии» и сохраняются локально без текстов сообщений.",
             tone = BadgeTone.INFO
         )
 
@@ -471,12 +539,7 @@ private fun MappingEditorSheet(
             label = "MAX chat_id",
             value = maxChatId,
             placeholder = "Нажмите для выбора группы / канала MAX",
-            helperText = selectedMaxTitle
-                ?: if (availableMaxChats.isNotEmpty()) {
-                    "Доступно чатов MAX: ${availableMaxChats.size} — нажмите для выбора"
-                } else {
-                    "Нажмите, чтобы выбрать из сессии, Bot API или ввести вручную"
-                },
+            helperText = resolvedMaxHelper,
             testTag = "mapping_max_id_input",
             onClick = {
                 pickerTarget = MessengerTarget.MAX
@@ -488,69 +551,13 @@ private fun MappingEditorSheet(
             label = "TG chat_id",
             value = tgChatId,
             placeholder = "Нажмите для выбора группы / канала Telegram",
-            helperText = selectedTgTitle
-                ?: if (availableTgChats.isNotEmpty()) {
-                    "Доступно чатов Telegram: ${availableTgChats.size} — нажмите для выбора"
-                } else {
-                    "Нажмите, чтобы выбрать из сессии, Bot API или ввести вручную"
-                },
+            helperText = resolvedTgHelper,
             testTag = "mapping_tg_id_input",
             onClick = {
                 pickerTarget = MessengerTarget.TELEGRAM
                 onRefreshTgChats()
             }
         )
-
-        pickerTarget?.let { target ->
-            val isMax = target == MessengerTarget.MAX
-            val pickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { pickerTarget = null },
-                sheetState = pickerSheetState,
-                containerColor = MaterialTheme.colorScheme.surface
-            ) {
-                ChatPickerSheetContent(
-                    platform = target,
-                    chats = if (isMax) availableMaxChats else availableTgChats,
-                    selectedId = if (isMax) maxChatId else tgChatId,
-                    isLoading = if (isMax) isDiscoveringMax else isDiscoveringTg,
-                    statusNote = if (isMax) maxDiscoveryStatus else tgDiscoveryStatus,
-                    errorNote = if (isMax) maxDiscoveryError else tgDiscoveryError,
-                    onRefresh = { if (isMax) onRefreshMaxChats() else onRefreshTgChats() },
-                    onSelectChat = { chat ->
-                        if (isMax) {
-                            maxChatId = chat.id
-                            selectedMaxTitle = chat.title
-                        } else {
-                            tgChatId = chat.id
-                            selectedTgTitle = chat.title
-                        }
-                        if (title.isBlank() && chat.title.isNotBlank()) {
-                            title = chat.title
-                        }
-                        chatType = chat.chatType
-                        validationError = null
-                        pickerTarget = null
-                    },
-                    onApplyManualId = { id ->
-                        if (isMax) {
-                            maxChatId = id
-                            selectedMaxTitle = null
-                        } else {
-                            tgChatId = id
-                            selectedTgTitle = null
-                        }
-                        validationError = null
-                        pickerTarget = null
-                    },
-                    onOpenWebSession = {
-                        pickerTarget = null
-                        onOpenWebSession(target)
-                    },
-                    onDismiss = { pickerTarget = null }
-                )
-            }
-        }
 
         Text(
             text = "Тип чата",

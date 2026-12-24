@@ -83,7 +83,6 @@ import java.util.Locale
 fun DashboardScreen(
     state: GatewayUiState,
     onRunWatchdog: () -> Unit,
-    onResubscribeMax: () -> Unit,
     onRunPurge: () -> Unit,
     onOpenWebSession: (com.example.domain.MessengerTarget) -> Unit,
     onOpenRelay: () -> Unit,
@@ -238,7 +237,7 @@ fun DashboardScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MetricCard(
-                    title = "Лимит MAX API",
+                    title = "Лимит отправки",
                     value = "${state.settings.maxRpsLimit} rps",
                     subtitle = "Потолок: ${GatewayLogic.MAX_API_CEILING_RPS} rps",
                     icon = Icons.Outlined.Speed,
@@ -266,26 +265,13 @@ fun DashboardScreen(
 
         item {
             WatchdogStatusCard(
-                maxResult = state.maxCheckResult,
                 tgResult = state.tgCheckResult,
                 vpsResult = state.vpsCheckResult,
                 hasVps = state.settings.vpsBaseUrl.isNotBlank(),
                 isChecking = state.isCheckingNetwork,
                 lastCheckTs = state.lastWatchdogTimestamp,
-                onCheckNow = onRunWatchdog,
-                onResubscribeMax = onResubscribeMax
+                onCheckNow = onRunWatchdog
             )
-        }
-
-        if (state.maxCheckResult?.needsRussianCaHint == true) {
-            item {
-                InfoBanner(
-                    icon = Icons.Outlined.VerifiedUser,
-                    title = "Требуется сертификат Минцифры",
-                    body = "platform-api2.max.ru использует цепочку Russian Trusted CA. Добавьте сертификат УЦ в trust store контейнеров и устройства.",
-                    tone = BadgeTone.WARNING
-                )
-            }
         }
 
         item {
@@ -521,7 +507,7 @@ private fun HeroGatewayBanner(
                         text = if (isUserWeb) {
                             "Обычная авторизация (номер / QR) + мост пересылки"
                         } else {
-                            "Консоль Bot API-шлюза · Zero-History · TLS 1.3"
+                            "Telegram Bot API и VPS · Zero-History · TLS 1.3"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -546,7 +532,7 @@ private fun HeroGatewayBanner(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isUserWeb) "Открыть сессии" else "Настроить ботов",
+                            text = if (isUserWeb) "Открыть сессии" else "Настроить Telegram",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -562,14 +548,12 @@ private fun HeroGatewayBanner(
 
 @Composable
 private fun WatchdogStatusCard(
-    maxResult: EndpointCheckResult?,
     tgResult: EndpointCheckResult?,
     vpsResult: EndpointCheckResult?,
     hasVps: Boolean,
     isChecking: Boolean,
     lastCheckTs: Long?,
-    onCheckNow: () -> Unit,
-    onResubscribeMax: () -> Unit
+    onCheckNow: () -> Unit
 ) {
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
 
@@ -592,7 +576,7 @@ private fun WatchdogStatusCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Автопроверка каждые 15 мин",
+                        text = "Проверка Telegram Bot API и VPS",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -612,12 +596,6 @@ private fun WatchdogStatusCard(
             }
 
             EndpointRow(
-                name = "MAX Bot API",
-                host = "platform-api2.max.ru",
-                result = maxResult,
-                hint = "Защита от автоотписки за 8 ч не-200"
-            )
-            EndpointRow(
                 name = "Telegram Bot API",
                 host = "api.telegram.org",
                 result = tgResult,
@@ -632,42 +610,21 @@ private fun WatchdogStatusCard(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FilledTonalButton(
+                onClick = onCheckNow,
+                enabled = !isChecking,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("watchdog_check_button")
             ) {
-                FilledTonalButton(
-                    onClick = onCheckNow,
-                    enabled = !isChecking,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("watchdog_check_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Опросить API")
-                }
-                OutlinedButton(
-                    onClick = onResubscribeMax,
-                    enabled = !isChecking,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("max_resubscribe_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Подписать MAX")
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Проверить Telegram / VPS")
             }
         }
     }

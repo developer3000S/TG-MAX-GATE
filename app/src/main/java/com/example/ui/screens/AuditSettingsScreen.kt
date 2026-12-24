@@ -236,9 +236,6 @@ private fun SettingsTab(
     var mode by remember { mutableStateOf(settings.connectionMode) }
     var vpsUrl by remember { mutableStateOf(settings.vpsBaseUrl) }
     var vpsToken by remember { mutableStateOf(settings.vpsAdminToken) }
-    var maxToken by remember { mutableStateOf(settings.maxBotToken) }
-    var maxWebhookUrl by remember { mutableStateOf(settings.maxWebhookUrl) }
-    var maxWebhookSecret by remember { mutableStateOf(settings.maxWebhookSecret) }
     var tgToken by remember { mutableStateOf(settings.tgBotToken) }
     var tgWebhookSecret by remember { mutableStateOf(settings.tgWebhookSecret) }
     var rps by remember { mutableFloatStateOf(settings.maxRpsLimit.toFloat()) }
@@ -251,9 +248,6 @@ private fun SettingsTab(
         mode = settings.connectionMode
         vpsUrl = settings.vpsBaseUrl
         vpsToken = settings.vpsAdminToken
-        maxToken = settings.maxBotToken
-        maxWebhookUrl = settings.maxWebhookUrl
-        maxWebhookSecret = settings.maxWebhookSecret
         tgToken = settings.tgBotToken
         tgWebhookSecret = settings.tgWebhookSecret
         rps = settings.maxRpsLimit.toFloat()
@@ -311,7 +305,7 @@ private fun SettingsTab(
                         InfoBanner(
                             icon = Icons.Outlined.VerifiedUser,
                             title = "Активен режим обычной авторизации",
-                            body = "Вход в MAX (web.max.ru) и Telegram (web.telegram.org) выполняется по номеру телефона или QR-коду во вкладке «Сессии». Токены ботов ниже не обязательны.",
+                            body = "Вход в MAX (web.max.ru) и Telegram (web.telegram.org) выполняется по номеру телефона или QR-коду во вкладке «Сессии». Токен Telegram Bot API ниже не обязателен.",
                             tone = BadgeTone.SUCCESS
                         )
                     }
@@ -349,36 +343,10 @@ private fun SettingsTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (mode == "USER_WEB") "Токены Bot API (опционально)" else "Учётные данные Bot API (локально)",
+                            text = if (mode == "USER_WEB") "Telegram Bot API (опционально)" else "Учётные данные Telegram Bot API",
                             style = MaterialTheme.typography.titleSmall
                         )
                     }
-                    OutlinedTextField(
-                        value = maxToken,
-                        onValueChange = { maxToken = it },
-                        label = { Text("MAX Bot Token (Authorization header)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_max_token_input")
-                    )
-                    OutlinedTextField(
-                        value = maxWebhookUrl,
-                        onValueChange = { maxWebhookUrl = it },
-                        label = { Text("MAX Webhook URL (HTTPS:443)") },
-                        placeholder = { Text("https://gw.example.ru/webhooks/max") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = maxWebhookSecret,
-                        onValueChange = { maxWebhookSecret = it },
-                        label = { Text("X-Max-Bot-Api-Secret") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                     OutlinedTextField(
                         value = tgToken,
                         onValueChange = { tgToken = it },
@@ -415,7 +383,7 @@ private fun SettingsTab(
                         Text("Лимиты и Zero-History TTL", style = MaterialTheme.typography.titleSmall)
                     }
 
-                    Text("Лимит исходящих в MAX: ${rps.toInt()} rps (потолок 30)", style = MaterialTheme.typography.bodySmall)
+                    Text("Лимит исходящих сообщений: ${rps.toInt()} rps (потолок 30)", style = MaterialTheme.typography.bodySmall)
                     Slider(value = rps, onValueChange = { rps = it }, valueRange = 5f..30f, steps = 24)
 
                     Text("Квота tmpfs для медиа: ${tmpfsGb.toInt()} ГБ", style = MaterialTheme.typography.bodySmall)
@@ -448,13 +416,10 @@ private fun SettingsTab(
                 Button(
                     onClick = {
                         onSave(
-                            GatewaySettings(
+                            settings.copy(
                                 connectionMode = mode,
                                 vpsBaseUrl = vpsUrl.trim(),
                                 vpsAdminToken = vpsToken.trim(),
-                                maxBotToken = maxToken.trim(),
-                                maxWebhookUrl = maxWebhookUrl.trim(),
-                                maxWebhookSecret = maxWebhookSecret.trim(),
                                 tgBotToken = tgToken.trim(),
                                 tgWebhookSecret = tgWebhookSecret.trim(),
                                 maxRpsLimit = rps.toInt(),
@@ -477,13 +442,10 @@ private fun SettingsTab(
                 OutlinedButton(
                     onClick = {
                         onSave(
-                            GatewaySettings(
+                            settings.copy(
                                 connectionMode = mode,
                                 vpsBaseUrl = vpsUrl.trim(),
                                 vpsAdminToken = vpsToken.trim(),
-                                maxBotToken = maxToken.trim(),
-                                maxWebhookUrl = maxWebhookUrl.trim(),
-                                maxWebhookSecret = maxWebhookSecret.trim(),
                                 tgBotToken = tgToken.trim(),
                                 tgWebhookSecret = tgWebhookSecret.trim(),
                                 maxRpsLimit = rps.toInt(),

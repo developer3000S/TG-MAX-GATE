@@ -93,7 +93,9 @@ import com.example.ui.components.ChatPickerSheetContent
 import com.example.ui.components.InfoBanner
 import kotlinx.coroutines.delay
 import org.json.JSONArray
+import org.json.JSONObject
 import org.json.JSONTokener
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -164,6 +166,8 @@ fun SessionsScreen(
     onOpenRelay: () -> Unit,
     onLogSessionEvent: (String, String, String) -> Unit,
     onChatsDiscovered: (MessengerTarget, List<DiscoveredChat>, Boolean) -> Unit = { _, _, _ -> },
+    onSessionAuthDetected: (MessengerTarget, Boolean) -> Unit = { _, _ -> },
+    onCookiesCleared: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -190,40 +194,113 @@ fun SessionsScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showChatSwitcher by remember { mutableStateOf(false) }
 
-    // Lazily keep WebView instances so sessions persist across tab switches,
-    // WITHOUT mounting two overlapping GL surfaces simultaneously in single-pane mode.
-    val maxWebView = remember {
-        createSecureMessengerWebView(
-            context = context,
-            desktopMode = true,
-            softwareLayer = useSoftwareLayer,
-            onProgress = { maxProgress = it },
-            onUrlChanged = { maxCurrentUrl = it },
-            onCommitted = { maxCommitted = true },
-            onError = { err ->
-                maxError = err
-                if (err != null) maxCommitted = true
-            },
-            onConsoleError = { msg -> lastConsoleError = msg }
-        )
+    var maxCreated by remember { mutableStateOf(activeTarget == MessengerTarget.MAX) }
+    var tgCreated by remember { mutableStateOf(activeTarget == MessengerTarget.TELEGRAM) }
+    var maxAlive by remember { mutableStateOf(true) }
+    var tgAlive by remember { mutableStateOf(true) }
+    var maxRecreateKey by remember { mutableIntStateOf(0) }
+    var tgRecreateKey by remember { mutableIntStateOf(0) }
+    val isDisposed = remember { AtomicBoolean(false) }
+
+    LaunchedEffect(activeTarget, splitMode) {
+        if (activeTarget == MessengerTarget.MAX || splitMode) maxCreated = true
+        if (activeTarget == MessengerTarget.TELEGRAM || splitMode) tgCreated = true
     }
-    val tgWebView = remember {
-        createSecureMessengerWebView(
-            context = context,
-            desktopMode = false,
-            softwareLayer = useSoftwareLayer,
-            onProgress = { tgProgress = it },
-            onUrlChanged = { tgCurrentUrl = it },
-            onCommitted = { tgCommitted = true },
-            onError = { err ->
-                tgError = err
-                if (err != null) tgCommitted = true
-            },
-            onConsoleError = { msg -> lastConsoleError = msg }
-        )
+
+    // Lazily create WebView instances only when needed so we don't double renderer RAM on open,
+    // and replace the instance cleanly if Chromium kills the renderer process.
+    val maxWebView: WebView? = if (maxCreated) {
+        remember(maxRecreateKey) {
+            createSecureMessengerWebView(
+                context = context,
+                desktopMode = maxDesktopMode,
+                softwareLayer = useSoftwareLayer,
+                onProgress = { maxProgress = it },
+                onUrlChanged = { maxCurrentUrl = it },
+                onCommitted = { maxCommitted = true },
+                onError = { err ->
+                    maxError = err
+                    if (err != null) maxCommitted = true
+                },
+                onConsoleError = { msg -> lastConsoleError = msg },
+                onRendererGone = { crashed ->
+                    maxAlive = false
+                    maxCommitted = true
+                    maxError = SessionErrorState(
+                        isSslError = false,
+                        title = if (crashed) "Процесс WebView завершился" else "WebView остановлен системой",
+                        detail = "Нажмите «Повторить», чтобы пересоздать сессию, или смените режим рендера."
+                    )
+                    onLogSessionEvent(
+                        "WEB_RENDERER_GONE",
+                        MessengerTarget.MAX.title,
+                        if (crashed) "Chromium renderer завершился (crash), готов к пересозданию"
+                        else "Chromium renderer остановлен системой"
+                    )
+                }
+            )
+        }
+    } else {
+        null
+    }
+
+    val tgWebView: WebView? = if (tgCreated) {
+        remember(tgRecreateKey) {
+            createSecureMessengerWebView(
+                context = context,
+                desktopMode = tgDesktopMode,
+                softwareLayer = useSoftwareLayer,
+                onProgress = { tgProgress = it },
+                onUrlChanged = { tgCurrentUrl = it },
+                onCommitted = { tgCommitted = true },
+                onError = { err ->
+                    tgError = err
+                    if (err != null) tgCommitted = true
+                },
+                onConsoleError = { msg -> lastConsoleError = msg },
+                onRendererGone = { crashed ->
+                    tgAlive = false
+                    tgCommitted = true
+                    tgError = SessionErrorState(
+                        isSslError = false,
+                        title = if (crashed) "Процесс WebView завершился" else "WebView остановлен системой",
+                        detail = "Нажмите «Повторить», чтобы пересоздать сессию, или смените режим рендера."
+                    )
+                    onLogSessionEvent(
+                        "WEB_RENDERER_GONE",
+                        MessengerTarget.TELEGRAM.title,
+                        if (crashed) "Chromium renderer завершился (crash), готов к пересозданию"
+                        else "Chromium renderer остановлен системой"
+                    )
+                }
+            )
+        }
+    } else {
+        null
+    }
+
+    // Properly destroy each WebView whenever it is recreated or removed
+    DisposableEffect(maxWebView) {
+        onDispose {
+            maxWebView?.let { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                runCatching { wv.stopLoading() }
+                runCatching { wv.destroy() }
+            }
+        }
+    }
+    DisposableEffect(tgWebView) {
+        onDispose {
+            tgWebView?.let { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                runCatching { wv.stopLoading() }
+                runCatching { wv.destroy() }
+            }
+        }
     }
 
     val currentWebView = if (activeTarget == MessengerTarget.MAX) maxWebView else tgWebView
+    val currentAlive = if (activeTarget == MessengerTarget.MAX) maxAlive else tgAlive
     val currentProgress = if (activeTarget == MessengerTarget.MAX) maxProgress else tgProgress
     val currentCommitted = if (activeTarget == MessengerTarget.MAX) maxCommitted else tgCommitted
     val currentUrl = if (activeTarget == MessengerTarget.MAX) maxCurrentUrl else tgCurrentUrl
@@ -242,58 +319,99 @@ fun SessionsScreen(
     }
 
     // Navigate directly to a requested chat when jumping from RelayBridgeSheet or mappings
-    LaunchedEffect(activeTarget, pendingChatIdToOpen) {
+    LaunchedEffect(activeTarget, pendingChatIdToOpen, currentWebView, currentAlive) {
         val requestedId = pendingChatIdToOpen?.trim().orEmpty()
-        if (requestedId.isNotEmpty()) {
+        val wv = currentWebView
+        if (requestedId.isNotEmpty() && wv != null && currentAlive) {
             val chatList = if (activeTarget == MessengerTarget.MAX) availableMaxChats else availableTgChats
             val hint = chatList.firstOrNull { it.id == requestedId }?.detail
             val url = RelayHelper.buildWebChatUrl(activeTarget, requestedId, hint)
-            currentWebView.post {
-                if (activeTarget == MessengerTarget.MAX) {
-                    maxError = null
-                    maxCommitted = false
-                } else {
-                    tgError = null
-                    tgCommitted = false
+            wv.post {
+                if (!isDisposed.get()) {
+                    val currentBase = wv.url.orEmpty().substringBefore("#")
+                    val targetBase = url.substringBefore("#")
+                    if (activeTarget == MessengerTarget.MAX) {
+                        maxError = null
+                        if (currentBase != targetBase) maxCommitted = false
+                    } else {
+                        tgError = null
+                        if (currentBase != targetBase) tgCommitted = false
+                    }
+                    runCatching { wv.loadUrl(url) }
                 }
-                currentWebView.loadUrl(url)
             }
             onConsumePendingChatId()
         }
     }
 
-    // Periodically read visible chat list metadata (id, title, type only) once SPA commits
-    LaunchedEffect(activeTarget, currentCommitted, currentUrl) {
-        if (currentCommitted && currentError == null) {
-            delay(2_800)
-            extractChatsFromWebView(currentWebView, activeTarget) { found ->
-                onChatsDiscovered(activeTarget, found, false)
+    // Lightweight synchronous DOM-only login & chat metadata check (no IndexedDB, no fiber traversal).
+    // Never reads message bodies or auth token values.
+    LaunchedEffect(activeTarget, currentCommitted, currentUrl, currentWebView, currentAlive) {
+        val wv = currentWebView
+        if (currentCommitted && currentError == null && currentAlive && wv != null) {
+            delay(2_500)
+            if (!isDisposed.get() && currentAlive) {
+                scanWebSessionState(
+                    webView = wv,
+                    target = activeTarget,
+                    isManual = false,
+                    isDisposed = isDisposed,
+                    onAuthDetected = { loggedIn -> onSessionAuthDetected(activeTarget, loggedIn) },
+                    onChats = { found, _ ->
+                        if (found.isNotEmpty()) {
+                            onSessionAuthDetected(activeTarget, true)
+                            onChatsDiscovered(activeTarget, found, false)
+                        }
+                    }
+                )
             }
-            delay(5_000)
-            extractChatsFromWebView(currentWebView, activeTarget) { found ->
-                onChatsDiscovered(activeTarget, found, false)
+            // At most two gentle follow-up checks only if no chats have been discovered yet
+            val retryDelays = listOf(6_000L, 12_000L)
+            for (waitMs in retryDelays) {
+                val knownCount = if (activeTarget == MessengerTarget.MAX) availableMaxChats.size else availableTgChats.size
+                if (knownCount > 0) break
+                delay(waitMs)
+                if (isDisposed.get() || !currentAlive) break
+                val stillEmpty = (if (activeTarget == MessengerTarget.MAX) availableMaxChats.size else availableTgChats.size) == 0
+                if (stillEmpty) {
+                    scanWebSessionState(
+                        webView = wv,
+                        target = activeTarget,
+                        isManual = false,
+                        isDisposed = isDisposed,
+                        onAuthDetected = { loggedIn -> onSessionAuthDetected(activeTarget, loggedIn) },
+                        onChats = { found, _ ->
+                            if (found.isNotEmpty()) {
+                                onSessionAuthDetected(activeTarget, true)
+                                onChatsDiscovered(activeTarget, found, false)
+                            }
+                        }
+                    )
+                }
             }
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, maxWebView, tgWebView, maxAlive, tgAlive) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
-                    maxWebView.onResume()
-                    tgWebView.onResume()
-                    maxWebView.resumeTimers()
+                    val m = maxWebView
+                    val t = tgWebView
+                    if (m != null && maxAlive) {
+                        runCatching { m.onResume() }
+                        runCatching { m.resumeTimers() }
+                    }
+                    if (t != null && tgAlive) {
+                        runCatching { t.onResume() }
+                        if (m == null || !maxAlive) runCatching { t.resumeTimers() }
+                    }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    extractChatsFromWebView(maxWebView, MessengerTarget.MAX) { found ->
-                        if (found.isNotEmpty()) onChatsDiscovered(MessengerTarget.MAX, found, false)
-                    }
-                    extractChatsFromWebView(tgWebView, MessengerTarget.TELEGRAM) { found ->
-                        if (found.isNotEmpty()) onChatsDiscovered(MessengerTarget.TELEGRAM, found, false)
-                    }
-                    maxWebView.onPause()
-                    tgWebView.onPause()
+                    // Flush cookies and pause active WebViews only; never run JS scans during pause.
                     CookieManager.getInstance().flush()
+                    if (maxWebView != null && maxAlive) runCatching { maxWebView.onPause() }
+                    if (tgWebView != null && tgAlive) runCatching { tgWebView.onPause() }
                 }
                 else -> Unit
             }
@@ -301,21 +419,45 @@ fun SessionsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            isDisposed.set(true)
             CookieManager.getInstance().flush()
-            (maxWebView.parent as? ViewGroup)?.removeView(maxWebView)
-            (tgWebView.parent as? ViewGroup)?.removeView(tgWebView)
-            maxWebView.destroy()
-            tgWebView.destroy()
         }
     }
 
     fun applyLayerType(software: Boolean) {
         useSoftwareLayer = software
         val layer = if (software) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE
-        maxWebView.setLayerType(layer, null)
-        tgWebView.setLayerType(layer, null)
-        maxWebView.invalidate()
-        tgWebView.invalidate()
+        if (maxAlive) {
+            maxWebView?.setLayerType(layer, null)
+            maxWebView?.invalidate()
+        }
+        if (tgAlive) {
+            tgWebView?.setLayerType(layer, null)
+            tgWebView?.invalidate()
+        }
+    }
+
+    fun recreateTarget(target: MessengerTarget) {
+        lastConsoleError = null
+        showSlowHint = false
+        if (target == MessengerTarget.MAX) {
+            maxError = null
+            maxCommitted = false
+            maxAlive = true
+            maxCreated = true
+            maxRecreateKey++
+        } else {
+            tgError = null
+            tgCommitted = false
+            tgAlive = true
+            tgCreated = true
+            tgRecreateKey++
+        }
     }
 
     fun toggleUserAgent() {
@@ -323,14 +465,22 @@ fun SessionsScreen(
             maxDesktopMode = !maxDesktopMode
             maxError = null
             maxCommitted = false
-            maxWebView.settings.userAgentString = if (maxDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
-            maxWebView.loadUrl(MessengerTarget.MAX.webUrl)
+            if (!maxAlive || maxWebView == null) {
+                recreateTarget(MessengerTarget.MAX)
+            } else {
+                maxWebView.settings.userAgentString = if (maxDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+                maxWebView.loadUrl(MessengerTarget.MAX.webUrl)
+            }
         } else {
             tgDesktopMode = !tgDesktopMode
             tgError = null
             tgCommitted = false
-            tgWebView.settings.userAgentString = if (tgDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
-            tgWebView.loadUrl(MessengerTarget.TELEGRAM.webUrl)
+            if (!tgAlive || tgWebView == null) {
+                recreateTarget(MessengerTarget.TELEGRAM)
+            } else {
+                tgWebView.settings.userAgentString = if (tgDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+                tgWebView.loadUrl(MessengerTarget.TELEGRAM.webUrl)
+            }
         }
     }
 
@@ -338,18 +488,26 @@ fun SessionsScreen(
         lastConsoleError = null
         showSlowHint = false
         if (activeTarget == MessengerTarget.MAX) {
+            if (!maxAlive || maxWebView == null) {
+                recreateTarget(MessengerTarget.MAX)
+                return
+            }
             maxError = null
             maxCommitted = false
             if (resetToHome) maxWebView.loadUrl(MessengerTarget.MAX.webUrl) else maxWebView.reload()
         } else {
+            if (!tgAlive || tgWebView == null) {
+                recreateTarget(MessengerTarget.TELEGRAM)
+                return
+            }
             tgError = null
             tgCommitted = false
             if (resetToHome) tgWebView.loadUrl(MessengerTarget.TELEGRAM.webUrl) else tgWebView.reload()
         }
     }
 
-    BackHandler(enabled = currentWebView.canGoBack()) {
-        currentWebView.goBack()
+    BackHandler(enabled = currentAlive && currentWebView?.canGoBack() == true) {
+        currentWebView?.goBack()
     }
 
     BoxWithConstraints(
@@ -465,13 +623,27 @@ fun SessionsScreen(
                                     leadingIcon = { Icon(Icons.Outlined.PlaylistAddCheck, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
-                                        extractChatsFromWebView(currentWebView, activeTarget) { found ->
-                                            onChatsDiscovered(activeTarget, found, true)
-                                            onLogSessionEvent(
-                                                "WEB_CHATS_SCAN",
-                                                activeTarget.title,
-                                                "Считано метаданных чатов из веб-сессии: ${found.size}"
+                                        val wv = currentWebView
+                                        if (wv != null && currentAlive) {
+                                            scanWebSessionState(
+                                                webView = wv,
+                                                target = activeTarget,
+                                                isManual = true,
+                                                isDisposed = isDisposed,
+                                                onAuthDetected = { loggedIn -> onSessionAuthDetected(activeTarget, loggedIn) },
+                                                onChats = { found, manual ->
+                                                    onChatsDiscovered(activeTarget, found, manual)
+                                                    if (manual) {
+                                                        onLogSessionEvent(
+                                                            "WEB_CHATS_SCAN",
+                                                            activeTarget.title,
+                                                            "Считано метаданных чатов из веб-сессии: ${found.size}"
+                                                        )
+                                                    }
+                                                }
                                             )
+                                        } else {
+                                            onChatsDiscovered(activeTarget, emptyList(), true)
                                         }
                                     }
                                 )
@@ -620,61 +792,98 @@ fun SessionsScreen(
             ) {
                 if (canSplit && splitMode) {
                     Row(modifier = Modifier.fillMaxSize()) {
-                        AndroidView(
-                            factory = {
-                                (maxWebView.parent as? ViewGroup)?.removeView(maxWebView)
-                                maxWebView.visibility = View.VISIBLE
-                                maxWebView.post {
-                                    if (maxWebView.url.isNullOrBlank()) {
-                                        maxWebView.loadUrl(MessengerTarget.MAX.webUrl)
-                                    }
+                        val mView = maxWebView
+                        if (mView != null && maxAlive) {
+                            key(maxRecreateKey) {
+                                AndroidView(
+                                    factory = {
+                                        (mView.parent as? ViewGroup)?.removeView(mView)
+                                        mView.visibility = View.VISIBLE
+                                        mView.post {
+                                            if (!isDisposed.get() && maxAlive && mView.url.isNullOrBlank()) {
+                                                runCatching { mView.loadUrl(MessengerTarget.MAX.webUrl) }
+                                            }
+                                        }
+                                        mView
+                                    },
+                                    modifier = Modifier.weight(1f).fillMaxSize()
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier.weight(1f).fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Button(
+                                    onClick = { recreateTarget(MessengerTarget.MAX) },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Запустить MAX")
                                 }
-                                maxWebView
-                            },
-                            modifier = Modifier.weight(1f).fillMaxSize()
-                        )
+                            }
+                        }
                         Spacer(
                             modifier = Modifier
                                 .width(1.dp)
                                 .fillMaxSize()
                                 .background(MaterialTheme.colorScheme.outlineVariant)
                         )
-                        AndroidView(
-                            factory = {
-                                (tgWebView.parent as? ViewGroup)?.removeView(tgWebView)
-                                tgWebView.visibility = View.VISIBLE
-                                tgWebView.post {
-                                    if (tgWebView.url.isNullOrBlank()) {
-                                        tgWebView.loadUrl(MessengerTarget.TELEGRAM.webUrl)
-                                    }
-                                }
-                                tgWebView
-                            },
-                            modifier = Modifier.weight(1f).fillMaxSize()
-                        )
-                    }
-                } else {
-                    key(activeTarget) {
-                        val targetView = if (activeTarget == MessengerTarget.MAX) maxWebView else tgWebView
-                        AndroidView(
-                            factory = {
-                                (targetView.parent as? ViewGroup)?.removeView(targetView)
-                                targetView.visibility = View.VISIBLE
-                                targetView.onResume()
-                                targetView.post {
-                                    if (targetView.url.isNullOrBlank()) {
-                                        targetView.loadUrl(activeTarget.webUrl)
-                                    }
-                                }
-                                targetView
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            update = { view ->
-                                if (view.visibility != View.VISIBLE) {
-                                    view.visibility = View.VISIBLE
+                        val tView = tgWebView
+                        if (tView != null && tgAlive) {
+                            key(tgRecreateKey) {
+                                AndroidView(
+                                    factory = {
+                                        (tView.parent as? ViewGroup)?.removeView(tView)
+                                        tView.visibility = View.VISIBLE
+                                        tView.post {
+                                            if (!isDisposed.get() && tgAlive && tView.url.isNullOrBlank()) {
+                                                runCatching { tView.loadUrl(MessengerTarget.TELEGRAM.webUrl) }
+                                            }
+                                        }
+                                        tView
+                                    },
+                                    modifier = Modifier.weight(1f).fillMaxSize()
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier.weight(1f).fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Button(
+                                    onClick = { recreateTarget(MessengerTarget.TELEGRAM) },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("Запустить Telegram")
                                 }
                             }
-                        )
+                        }
+                    }
+                } else {
+                    val activeKey = if (activeTarget == MessengerTarget.MAX) maxRecreateKey else tgRecreateKey
+                    val targetView = currentWebView
+                    if (targetView != null && currentAlive) {
+                        key(activeTarget, activeKey) {
+                            AndroidView(
+                                factory = {
+                                    (targetView.parent as? ViewGroup)?.removeView(targetView)
+                                    targetView.visibility = View.VISIBLE
+                                    runCatching { targetView.onResume() }
+                                    targetView.post {
+                                        if (!isDisposed.get() && currentAlive && targetView.url.isNullOrBlank()) {
+                                            runCatching { targetView.loadUrl(activeTarget.webUrl) }
+                                        }
+                                    }
+                                    targetView
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                update = { view ->
+                                    if (view.visibility != View.VISIBLE) {
+                                        view.visibility = View.VISIBLE
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -764,14 +973,21 @@ fun SessionsScreen(
                     onClick = {
                         CookieManager.getInstance().removeAllCookies(null)
                         CookieManager.getInstance().flush()
-                        maxWebView.clearCache(true)
-                        tgWebView.clearCache(true)
-                        maxError = null
-                        tgError = null
-                        maxCommitted = false
-                        tgCommitted = false
-                        maxWebView.loadUrl(MessengerTarget.MAX.webUrl)
-                        tgWebView.loadUrl(MessengerTarget.TELEGRAM.webUrl)
+                        if (maxWebView != null && maxAlive) {
+                            runCatching { maxWebView.clearCache(true) }
+                            runCatching { maxWebView.evaluateJavascript("try{localStorage.clear();sessionStorage.clear();}catch(e){}", null) }
+                            maxError = null
+                            maxCommitted = false
+                            runCatching { maxWebView.loadUrl(MessengerTarget.MAX.webUrl) }
+                        }
+                        if (tgWebView != null && tgAlive) {
+                            runCatching { tgWebView.clearCache(true) }
+                            runCatching { tgWebView.evaluateJavascript("try{localStorage.clear();sessionStorage.clear();}catch(e){}", null) }
+                            tgError = null
+                            tgCommitted = false
+                            runCatching { tgWebView.loadUrl(MessengerTarget.TELEGRAM.webUrl) }
+                        }
+                        onCookiesCleared()
                         onLogSessionEvent(
                             "WEB_SESSION_CLEAR",
                             "web.max.ru · web.telegram.org",
@@ -811,26 +1027,59 @@ fun SessionsScreen(
                 },
                 errorNote = null,
                 onRefresh = {
-                    extractChatsFromWebView(currentWebView, activeTarget) { found ->
-                        onChatsDiscovered(activeTarget, found, true)
+                    val wv = currentWebView
+                    if (wv != null && currentAlive) {
+                        scanWebSessionState(
+                            webView = wv,
+                            target = activeTarget,
+                            isManual = true,
+                            isDisposed = isDisposed,
+                            onAuthDetected = { loggedIn -> onSessionAuthDetected(activeTarget, loggedIn) },
+                            onChats = { found, manual ->
+                                onChatsDiscovered(activeTarget, found, manual)
+                            }
+                        )
+                    } else {
+                        onChatsDiscovered(activeTarget, emptyList(), true)
                     }
                 },
                 onSelectChat = { chat ->
                     showChatSwitcher = false
                     val url = RelayHelper.buildWebChatUrl(activeTarget, chat.id, chat.detail)
-                    if (activeTarget == MessengerTarget.MAX) {
-                        maxError = null
-                        maxCommitted = false
+                    val wv = currentWebView
+                    if (wv != null && currentAlive) {
+                        val currentBase = wv.url.orEmpty().substringBefore("#")
+                        val targetBase = url.substringBefore("#")
+                        if (activeTarget == MessengerTarget.MAX) {
+                            maxError = null
+                            if (currentBase != targetBase) maxCommitted = false
+                        } else {
+                            tgError = null
+                            if (currentBase != targetBase) tgCommitted = false
+                        }
+                        runCatching { wv.loadUrl(url) }
                     } else {
-                        tgError = null
-                        tgCommitted = false
+                        recreateTarget(activeTarget)
                     }
-                    currentWebView.loadUrl(url)
                 },
                 onApplyManualId = { id ->
                     showChatSwitcher = false
                     val url = RelayHelper.buildWebChatUrl(activeTarget, id)
-                    currentWebView.loadUrl(url)
+                    val wv = currentWebView
+                    if (wv != null && currentAlive) {
+                        val currentBase = wv.url.orEmpty().substringBefore("#")
+                        val targetBase = url.substringBefore("#")
+                        if (activeTarget == MessengerTarget.MAX) {
+                            maxError = null
+                            if (currentBase != targetBase) maxCommitted = false
+                        } else {
+                            tgError = null
+                            if (currentBase != targetBase) tgCommitted = false
+                        }
+                        runCatching { wv.loadUrl(url) }
+                    } else {
+                        recreateTarget(activeTarget)
+                    }
                 },
                 onOpenWebSession = { showChatSwitcher = false },
                 onDismiss = { showChatSwitcher = false }
@@ -848,7 +1097,8 @@ private fun createSecureMessengerWebView(
     onUrlChanged: (String) -> Unit,
     onCommitted: () -> Unit,
     onError: (SessionErrorState?) -> Unit,
-    onConsoleError: (String?) -> Unit
+    onConsoleError: (String?) -> Unit,
+    onRendererGone: (Boolean) -> Unit
 ): WebView {
     return WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
@@ -860,6 +1110,9 @@ private fun createSecureMessengerWebView(
             if (softwareLayer) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
             null
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true)
+        }
 
         settings.apply {
             javaScriptEnabled = true
@@ -1021,13 +1274,7 @@ private fun createSecureMessengerWebView(
                 } else {
                     true
                 }
-                onError(
-                    SessionErrorState(
-                        isSslError = false,
-                        title = if (crashed) "Процесс WebView завершился" else "WebView остановлен системой",
-                        detail = "Попробуйте программный рендер (меню ⋮) или откройте веб-версию в браузере."
-                    )
-                )
+                onRendererGone(crashed)
                 return true
             }
         }
@@ -1035,150 +1282,220 @@ private fun createSecureMessengerWebView(
 }
 
 /**
- * Strictly read-only DOM metadata scan (chat ID, display title, inferred type).
- * NEVER reads message text, history, cookies, or tokens.
+ * Strictly synchronous, lightweight DOM-only login detector & chat metadata scanner (id, title, chatType only).
+ * Avoids IndexedDB dumps, React/Svelte fiber traversal, and delayed callbacks to prevent Chromium renderer crashes.
+ * NEVER reads message bodies, auth token values, cookies, or passwords.
  */
-private fun extractChatsFromWebView(
+private fun scanWebSessionState(
     webView: WebView,
     target: MessengerTarget,
-    onResult: (List<DiscoveredChat>) -> Unit
+    isManual: Boolean,
+    isDisposed: AtomicBoolean,
+    onAuthDetected: (Boolean) -> Unit,
+    onChats: (List<DiscoveredChat>, Boolean) -> Unit
 ) {
-    val script = when (target) {
-        MessengerTarget.TELEGRAM -> """
-            (function() {
-              try {
-                var out = [];
-                var seen = {};
-                function add(id, title, cls) {
-                  if (!id) return;
-                  id = String(id).trim();
-                  if (!/^(-?\d{5,16}|@[A-Za-z0-9_]{3,})$/.test(id)) return;
-                  if (seen[id]) return;
-                  title = (title || '').replace(/\s+/g, ' ').trim();
-                  if (title.length > 80) title = title.slice(0, 80);
-                  if (!title) return;
-                  var t = 'GROUP';
-                  var low = (cls || '').toLowerCase();
-                  if (low.indexOf('channel') >= 0 || low.indexOf('broadcast') >= 0) t = 'CHANNEL';
-                  else if (id.indexOf('-100') === 0) t = 'GROUP';
-                  else if (id.charAt(0) !== '-' && id.charAt(0) !== '@') t = 'BOT_DIALOG';
-                  seen[id] = true;
-                  out.push({ id: id, title: title, chatType: t, detail: '' });
-                }
-                var nodes = document.querySelectorAll('[data-peer-id], a[href*="#"]');
-                for (var i = 0; i < nodes.length && out.length < 150; i++) {
-                  var el = nodes[i];
-                  var pid = el.getAttribute('data-peer-id');
-                  if (!pid) {
-                    var href = el.getAttribute('href') || '';
-                    var m = href.match(/#(-?\d{5,16}|@[A-Za-z0-9_]{3,})/);
-                    if (m) pid = m[1];
-                  }
-                  if (!pid) continue;
-                  var titleEl = el.querySelector('.fullName, .peer-title, .user-title, .title, h3, h4');
-                  var title = titleEl ? titleEl.textContent : '';
-                  if (!title) {
-                    var firstLine = (el.innerText || '').split('\n')[0] || '';
-                    title = firstLine;
-                  }
-                  add(pid, title, (el.className || '') + ' ' + (el.getAttribute('data-peer-type') || ''));
-                }
-                return JSON.stringify(out);
-              } catch (e) {
-                return '[]';
-              }
-            })();
-        """.trimIndent()
+    if (isDisposed.get() || webView.url.isNullOrBlank()) {
+        if (isManual) onChats(emptyList(), true)
+        return
+    }
+    val platformKey = if (target == MessengerTarget.MAX) "MAX" else "TELEGRAM"
+    val jsScript = """
+        (function() {
+          try {
+            var platform = '$platformKey';
+            var out = [];
+            var seen = {};
+            var BAD_IDS = {
+              settings:1, profile:1, contacts:1, calls:1, login:1, auth:1, web:1,
+              chats:1, search:1, archive:1, saved:1, menu:1, home:1, app:1, all:1,
+              channels:1, groups:1, help:1, support:1, faq:1, about:1, privacy:1
+            };
+            var BAD_TITLES = {
+              'чаты':1, 'все':1, 'все чаты':1, 'контакты':1, 'звонки':1, 'настройки':1,
+              'поиск':1, 'архив':1, 'избранное':1, 'профиль':1, 'меню':1, 'каналы':1,
+              'группы':1, 'личные':1, 'непрочитанные':1, 'новое':1, 'создать':1,
+              'all':1, 'chats':1, 'contacts':1, 'calls':1, 'settings':1, 'search':1
+            };
 
-        MessengerTarget.MAX -> """
-            (function() {
-              try {
-                var out = [];
-                var seen = {};
-                function add(id, title, hint) {
-                  if (!id) return;
-                  id = String(id).trim();
-                  if (!/^(-?\d{4,20}|@[A-Za-z0-9_]{3,}|[A-Za-z0-9_-]{6,32})$/.test(id)) return;
-                  var bad = ['settings','profile','contacts','calls','login','auth','web','chats','search','archive','saved','menu','home','app'];
-                  if (bad.indexOf(id.toLowerCase()) >= 0) return;
-                  if (seen[id]) return;
-                  title = (title || '').replace(/\s+/g, ' ').trim();
-                  if (title.length > 80) title = title.slice(0, 80);
-                  if (!title) return;
-                  var low = (hint || '').toLowerCase();
-                  var t = 'GROUP';
-                  if (low.indexOf('channel') >= 0 || low.indexOf('канал') >= 0) t = 'CHANNEL';
-                  else if (low.indexOf('dialog') >= 0 || low.indexOf('user') >= 0 || (id.charAt(0) !== '-' && /^\d+$/.test(id))) t = 'BOT_DIALOG';
-                  seen[id] = true;
-                  out.push({ id: id, title: title, chatType: t, detail: '' });
-                }
-                var nodes = document.querySelectorAll('[data-chat-id], [data-peer-id], a[href]');
-                for (var i = 0; i < nodes.length && out.length < 150; i++) {
-                  var el = nodes[i];
-                  var cid = el.getAttribute('data-chat-id') || el.getAttribute('data-peer-id');
-                  var href = el.getAttribute('href') || '';
-                  if (!cid && href) {
-                    var m = href.match(/\/(?:chat|chats|c|dialog|channel)\/(-?\d{4,20}|@[A-Za-z0-9_]{3,})/)
-                      || href.match(/^\/(-?\d{5,20})$/)
-                      || href.match(/#(-?\d{5,20})$/);
-                    if (m) cid = m[1];
-                  }
-                  if (!cid) continue;
-                  var titleEl = el.querySelector('h1, h2, h3, h4, [class*="title"], [class*="name"], strong');
-                  var title = titleEl ? titleEl.textContent : '';
-                  if (!title) {
-                    var lines = (el.innerText || '').split('\n').map(function(s){ return s.trim(); }).filter(Boolean);
-                    title = lines.length ? lines[0] : '';
-                  }
-                  add(cid, title, (el.className || '') + ' ' + href);
-                }
-                return JSON.stringify(out);
-              } catch (e) {
-                return '[]';
+            function cleanTitle(raw) {
+              if (!raw) return '';
+              var s = String(raw).replace(/\s+/g, ' ').trim();
+              s = s.replace(/\s+\d{1,2}:\d{2}(\s*[APap][Mm])?$/,'').trim();
+              s = s.replace(/\s+\d{1,4}$/,'').trim();
+              if (s.length < 2 || s.length > 80) return '';
+              if (/^\d{1,2}:\d{2}$/.test(s)) return '';
+              if (/^\d+$/.test(s)) return '';
+              if (BAD_TITLES[s.toLowerCase()]) return '';
+              return s;
+            }
+
+            function guessType(id, hint) {
+              var h = String(hint || '').toLowerCase();
+              if (h.indexOf('channel') >= 0 || h.indexOf('broadcast') >= 0 || h.indexOf('канал') >= 0) return 'CHANNEL';
+              if (h.indexOf('dialog') >= 0 || h.indexOf('private') >= 0 || h.indexOf('user') >= 0) return 'BOT_DIALOG';
+              if (h.indexOf('group') >= 0 || h.indexOf('supergroup') >= 0 || h.indexOf('chat') >= 0 || h.indexOf('групп') >= 0) {
+                if (platform === 'TELEGRAM' && id && id.charAt(0) !== '-' && id.charAt(0) !== '@') return 'BOT_DIALOG';
+                return 'GROUP';
               }
-            })();
-        """.trimIndent()
+              if (id && id.indexOf('-100') === 0) return 'GROUP';
+              if (id && id.charAt(0) === '-') return 'GROUP';
+              if (id && id.charAt(0) === '@') return 'CHANNEL';
+              return 'GROUP';
+            }
+
+            function addChat(rawId, rawTitle, hint, detail) {
+              if (rawId === null || rawId === undefined) return;
+              var id = String(rawId).trim();
+              if (!id || id.length < 3 || id.length > 64) return;
+              if (id === '0' || id === 'null' || id === 'undefined' || id === 'NaN') return;
+              if (BAD_IDS[id.toLowerCase()]) return;
+              if (!/^(-?\d{4,22}|@[A-Za-z0-9_]{3,}|[A-Za-z0-9_-]{6,40})$/.test(id)) return;
+              var title = cleanTitle(rawTitle);
+              if (!title || seen[id]) return;
+              var rec = { id: id, title: title, chatType: guessType(id, hint), detail: String(detail || '').slice(0, 120) };
+              seen[id] = rec;
+              out.push(rec);
+            }
+
+            function pickTitleFromEl(el) {
+              if (!el) return '';
+              var tEl = el.querySelector('.fullName, .peer-title, .user-title, [class*="title" i], [class*="name" i], h3, h4, strong');
+              if (tEl && tEl.textContent) {
+                var c = cleanTitle(tEl.textContent);
+                if (c) return c;
+              }
+              var txt = el.textContent ? String(el.textContent).slice(0, 140) : '';
+              return cleanTitle(txt);
+            }
+
+            function extractIdFromHref(href) {
+              if (!href) return '';
+              var m = href.match(/#(-?\d{4,22}|@[A-Za-z0-9_]{3,})/)
+                || href.match(/\/(?:chat|chats|c|dialog|dialogs|channel|channels|group)\/(-?\d{4,22}|@[A-Za-z0-9_]{3,}|[A-Za-z0-9_-]{6,32})/i)
+                || href.match(/[?&](?:chat|chatId|chat_id|peer|peerId|id)=(-?\d{4,22}|@[A-Za-z0-9_]{3,})/i)
+                || href.match(/^\/(-?\d{5,22})(?:[/?#]|$)/)
+                || href.match(/web\.max\.ru\/(-?\d{5,22})(?:[/?#]|$)/i);
+              return m ? m[1] : '';
+            }
+
+            var hrefNow = String(location.href || '').toLowerCase();
+            var bodySample = String((document.body && document.body.textContent) || '').toLowerCase().slice(0, 1200);
+            var hasPhoneInput = !!document.querySelector('input[type="tel"], input[autocomplete="tel"]');
+            var hasLoginDom = hasPhoneInput
+              || hrefNow.indexOf('/login') >= 0
+              || hrefNow.indexOf('/auth') >= 0
+              || !!document.querySelector('#auth-pages, .auth-form, .input-field-phone');
+            var hasLoginCopy = (
+              bodySample.indexOf('отсканируйте qr') >= 0 ||
+              bodySample.indexOf('войти по qr') >= 0 ||
+              bodySample.indexOf('войти по номеру') >= 0 ||
+              bodySample.indexOf('введите номер телефона') >= 0 ||
+              bodySample.indexOf('log in by qr') >= 0 ||
+              bodySample.indexOf('sign in to telegram') >= 0
+            );
+
+            // Inspect localStorage key NAMES only (never values) to detect SPA session state
+            var lsKeys = 0;
+            var hasTgAuthKey = false;
+            var hasMaxStorageSession = false;
+            try {
+              lsKeys = Math.min(localStorage.length, 40);
+              for (var li = 0; li < lsKeys; li++) {
+                var kName = String(localStorage.key(li) || '').toLowerCase();
+                if (kName === 'user_auth' || kName === 'dc' || /^account\d+$/.test(kName)) hasTgAuthKey = true;
+                if (kName.indexOf('auth') >= 0 || kName.indexOf('token') >= 0 || kName.indexOf('session') >= 0 || kName.indexOf('user') >= 0 || kName.indexOf('device') >= 0 || kName.indexOf('oneme') >= 0 || kName.indexOf('chat') >= 0) {
+                  hasMaxStorageSession = true;
+                }
+              }
+            } catch (e) {}
+
+            // Capped DOM-only chat metadata scan (max 120 nodes, max 80 emitted chats)
+            var domNodes = document.querySelectorAll('[data-peer-id], [data-chat-id], [data-dialog-id], [data-cid], [data-id], a[href]');
+            var maxNodes = Math.min(domNodes.length, 120);
+            for (var i = 0; i < maxNodes && out.length < 80; i++) {
+              var el = domNodes[i];
+              var id = el.getAttribute('data-peer-id')
+                || el.getAttribute('data-chat-id')
+                || el.getAttribute('data-dialog-id')
+                || el.getAttribute('data-cid')
+                || '';
+              var href = el.getAttribute('href') || '';
+              if (!id) {
+                var did = el.getAttribute('data-id') || '';
+                if (/^-?\d{5,22}$/.test(did)) id = did;
+              }
+              if (!id && href) id = extractIdFromHref(href);
+              if (!id) continue;
+              var title = pickTitleFromEl(el);
+              var hint = (typeof el.className === 'string' ? el.className : '') + ' ' + (el.getAttribute('data-peer-type') || '') + ' ' + href;
+              var detail = (platform === 'MAX' && href.indexOf('max.ru') >= 0) ? href : '';
+              addChat(id, title, hint, detail);
+            }
+
+            var hasWorkspaceDom = !!document.querySelector('.chatlist, #LeftColumn, aside, [class*="chatlist" i], [class*="dialogs" i], [role="list"]');
+            var loggedIn = !(hasLoginDom || (hasLoginCopy && out.length === 0)) && (
+              out.length > 0 ||
+              hasWorkspaceDom ||
+              (platform === 'TELEGRAM' && hasTgAuthKey) ||
+              (platform === 'MAX' && (hasMaxStorageSession || (lsKeys > 1 && !hasLoginCopy)))
+            );
+
+            return JSON.stringify({ loggedIn: !!loggedIn, chats: out });
+          } catch (e) {
+            return JSON.stringify({ loggedIn: false, chats: [] });
+          }
+        })();
+    """.trimIndent()
+
+    fun parseAndEmit(raw: String?) {
+        if (isDisposed.get()) return
+        if (raw.isNullOrBlank() || raw == "null") {
+            if (isManual) onChats(emptyList(), true)
+            return
+        }
+        val jsonObj = runCatching {
+            val decoded = JSONTokener(raw).nextValue()
+            val str = if (decoded is String) decoded else raw
+            JSONObject(str)
+        }.getOrNull() ?: run {
+            if (isManual) onChats(emptyList(), true)
+            return
+        }
+
+        val loggedIn = jsonObj.optBoolean("loggedIn", false)
+        onAuthDetected(loggedIn)
+
+        val arr = jsonObj.optJSONArray("chats") ?: JSONArray()
+        val parsed = buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val title = obj.optString("title").trim()
+                val type = obj.optString("chatType", "GROUP").trim()
+                val detail = obj.optString("detail").trim()
+                if (id.isNotBlank() && title.isNotBlank()) {
+                    add(
+                        DiscoveredChat(
+                            id = id,
+                            title = title,
+                            chatType = if (type in setOf("GROUP", "CHANNEL", "BOT_DIALOG")) type else "GROUP",
+                            platform = target,
+                            source = ChatSource.WEB_SESSION,
+                            detail = detail
+                        )
+                    )
+                }
+            }
+        }
+        onChats(parsed, isManual)
     }
 
     runCatching {
-        webView.evaluateJavascript(script) { raw ->
-            if (raw.isNullOrBlank() || raw == "null") {
-                onResult(emptyList())
-                return@evaluateJavascript
-            }
-            val parsedList = runCatching {
-                val decoded = JSONTokener(raw).nextValue()
-                val jsonString = when (decoded) {
-                    is String -> decoded
-                    else -> raw
-                }
-                val arr = JSONArray(jsonString)
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val id = obj.optString("id").trim()
-                        val title = obj.optString("title").trim()
-                        val type = obj.optString("chatType", "GROUP").trim()
-                        val detail = obj.optString("detail").trim()
-                        if (id.isNotBlank() && title.isNotBlank()) {
-                            add(
-                                DiscoveredChat(
-                                    id = id,
-                                    title = title,
-                                    chatType = if (type in setOf("GROUP", "CHANNEL", "BOT_DIALOG")) type else "GROUP",
-                                    platform = target,
-                                    source = ChatSource.WEB_SESSION,
-                                    detail = detail
-                                )
-                            )
-                        }
-                    }
-                }
-            }.getOrDefault(emptyList())
-            onResult(parsedList)
+        webView.evaluateJavascript(jsScript) { syncRaw ->
+            parseAndEmit(syncRaw)
         }
     }.onFailure {
-        onResult(emptyList())
+        if (isManual) onChats(emptyList(), true)
     }
 }
 
