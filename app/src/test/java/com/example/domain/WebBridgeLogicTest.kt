@@ -81,6 +81,38 @@ class WebBridgeLogicTest {
     }
 
     @Test
+    fun `normalizeMessageText and antiEcho match across checkmarks and markdown`() {
+        assertEquals(
+            "Тестовое сообщение",
+            WebBridgeLogic.normalizeMessageText("Тестовое сообщение 15:10 ✓✓")
+        )
+        assertEquals(
+            "Проверка",
+            WebBridgeLogic.normalizeMessageText("Проверка ✔")
+        )
+
+        val map = mutableMapOf<String, Long>()
+        val t0 = 200_000L
+        map[WebBridgeLogic.antiEchoKey("MAX_TO_TG", "-100555", "**Привет** __мир__")] = t0
+
+        // DOM-rendered plain text with timestamp and checkmarks must be recognized as echo
+        assertTrue(
+            WebBridgeLogic.isEcho(
+                map,
+                "MAX_TO_TG",
+                "555",
+                "Привет мир 14:22 ✓✓",
+                t0 + 2_000L
+            )
+        )
+        // Converted MAX underline syntax (++мир++) must also match
+        assertEquals(
+            WebBridgeLogic.textHash("Привет мир"),
+            WebBridgeLogic.textHash("**Привет** ++мир++")
+        )
+    }
+
+    @Test
     fun `isFatalMainFrameError filters out transient cancellations`() {
         assertFalse(WebBridgeLogic.isFatalMainFrameError(-999, "net::ERR_ABORTED"))
         assertFalse(WebBridgeLogic.isFatalMainFrameError(-1, "Operation cancelled by user"))

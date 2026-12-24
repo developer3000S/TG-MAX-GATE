@@ -15,6 +15,8 @@ object WebBridgeLogic {
     const val MAX_ANTI_ECHO_ENTRIES = 160
 
     private val TRAILING_TIME_REGEX = Regex("""\s*\d{1,2}:\d{2}(\s*[APap][Mm])?\s*$""")
+    private val TRAILING_CHECKMARK_REGEX = Regex("""[\s✓✔☑]+$""")
+    private val MARKDOWN_MARKER_REGEX = Regex("""(\*\*|__|~~|\+\+|`)""")
     private val MULTI_WS_REGEX = Regex("""\s+""")
 
     fun normalizeChatId(raw: String?): String =
@@ -54,16 +56,22 @@ object WebBridgeLogic {
     }
 
     /**
-     * Normalizes visible DOM message text by stripping trailing timestamps
+     * Normalizes visible DOM message text by stripping trailing checkmarks, timestamps
      * (such as Telegram Web A's inline "14:05") and collapsing whitespace.
      */
     fun normalizeMessageText(raw: String?): String {
         val collapsed = raw.orEmpty().replace(MULTI_WS_REGEX, " ").trim()
-        return collapsed.replace(TRAILING_TIME_REGEX, "").trim()
+        val noChecks = collapsed.replace(TRAILING_CHECKMARK_REGEX, "").trim()
+        val noTime = noChecks.replace(TRAILING_TIME_REGEX, "").trim()
+        return noTime.replace(TRAILING_CHECKMARK_REGEX, "").trim()
     }
 
     fun textHash(text: String): String {
-        val norm = normalizeMessageText(text).take(240)
+        val norm = normalizeMessageText(text)
+            .replace(MARKDOWN_MARKER_REGEX, "")
+            .replace(MULTI_WS_REGEX, " ")
+            .trim()
+            .take(240)
         val digest = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray())
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
