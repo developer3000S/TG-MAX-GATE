@@ -1460,31 +1460,53 @@ class WebBridgeManager(
                     if (!input) return JSON.stringify({ ok: false, reason: 'NO_INPUT' });
                     window.__maxLastInputEl = input;
 
+                    var isField = (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT');
+                    function getVal(el) {
+                      return isField ? String(el.value || '') : String(el.textContent || '');
+                    }
+                    function setFieldVal(el, v) {
+                      var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                      var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                      if (desc && desc.set) desc.set.call(el, v);
+                      else el.value = v;
+                    }
+
                     input.focus();
-                    try {
-                      document.execCommand('selectAll', false, null);
-                      document.execCommand('delete', false, null);
-                    } catch(e) {}
-
                     var txt = $quotedText;
-                    var ok = false;
-                    try { ok = document.execCommand('insertText', false, txt); } catch(e) {}
-
-                    if (!ok || !input.textContent || input.textContent.trim() === '') {
-                      if ('value' in input) {
-                        input.value = txt;
-                      } else {
-                        input.textContent = txt;
-                        input.innerText = txt;
-                      }
+                    if (isField) {
+                      setFieldVal(input, txt);
+                      input.dispatchEvent(new Event('input', { bubbles: true }));
+                      input.dispatchEvent(new Event('change', { bubbles: true }));
+                    } else {
                       try {
-                        input.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: txt }));
-                      } catch(e) {
+                        var r = document.createRange();
+                        r.selectNodeContents(input);
+                        var sel = window.getSelection();
+                        sel.removeAllRanges();
+                        sel.addRange(r);
+                        document.execCommand('delete', false, null);
+                      } catch(e) {}
+                      if (getVal(input)) {
+                        input.textContent = '';
                         input.dispatchEvent(new Event('input', { bubbles: true }));
                       }
-                      try { input.dispatchEvent(new Event('change', { bubbles: true })); } catch(e) {}
+                      var ok = false;
+                      try { ok = document.execCommand('insertText', false, txt); } catch(e) {}
+                      if (!ok || getVal(input).trim() === '') {
+                        try {
+                          var dt = new DataTransfer();
+                          dt.setData('text/plain', txt);
+                          input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+                        } catch(e) {}
+                      }
+                      if (getVal(input).trim() === '') {
+                        input.textContent = txt;
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                        try { input.dispatchEvent(new Event('change', { bubbles: true })); } catch(e) {}
+                      }
                     }
-                    return JSON.stringify({ ok: true });
+                    var hasContent = getVal(input).trim().length > 0;
+                    return JSON.stringify({ ok: hasContent, reason: hasContent ? '' : 'EMPTY_AFTER_INSERT' });
                   } catch(e) {
                     return JSON.stringify({ ok: false, reason: String(e || 'ERR') });
                   }
@@ -1567,8 +1589,8 @@ class WebBridgeManager(
         )
         val clickObj = clickRaw?.let(::decodeJsonObject)
         val ok = clickObj?.optBoolean("ok", false) == true
-        if (!ok) return null
-        val via = clickObj?.optString("via").orEmpty()
+        if (clickObj == null || !ok) return null
+        val via = clickObj.optString("via")
         delay(320)
         // Verify on the exact input element (or newly rendered bubble) before deciding to fall back to WS
         val verifyRaw = evaluateJs(
@@ -1578,7 +1600,8 @@ class WebBridgeManager(
               try {
                 var target = String($quotedText || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase();
                 var input = window.__maxLastInputEl || document.querySelector('#editable-message-text, [contenteditable="true"]:not([placeholder*="Поиск" i]):not([placeholder*="Search" i]), textarea:not([placeholder*="Поиск" i])');
-                var left = input ? String('value' in input ? input.value : (input.textContent || '')).replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase() : '';
+                var isField = input && (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT');
+                var left = input ? String(isField ? input.value : (input.textContent || '')).replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase() : '';
                 if (!left || left !== target) return 'CLEARED';
                 var nodes = document.querySelectorAll('[data-message-id], [data-mid], [data-testid*="message-item" i], [class*="bubble" i], [class*="message-text" i], [class*="messageText" i]');
                 var start = Math.max(0, nodes.length - 12);
@@ -1587,6 +1610,17 @@ class WebBridgeManager(
                   if (el.__maxBridgePreSend) continue;
                   var t = String(el.textContent || '').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/[\s\u00A0]+/g, ' ').trim().toLowerCase();
                   if (t && target && (t === target || t.indexOf(target) >= 0)) return 'BUBBLE_ADDED';
+                }
+                // Clear stale draft before falling back so the next send never appends to it
+                if (input) {
+                  if (isField) {
+                    var proto = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                    if (desc && desc.set) desc.set.call(input, ''); else input.value = '';
+                  } else {
+                    input.textContent = '';
+                  }
+                  input.dispatchEvent(new Event('input', { bubbles: true }));
                 }
                 return 'NOT_CLEARED';
               } catch(e) { return 'CLEARED'; }
@@ -1727,11 +1761,12 @@ class WebBridgeManager(
                       var s=window.getSelection();
                       s.removeAllRanges();
                       s.addRange(r);
-                    }catch(e){}
-                    try{
-                      document.execCommand('selectAll',false,null);
                       document.execCommand('delete',false,null);
                     }catch(e){}
+                    if(input.textContent){
+                      input.textContent='';
+                      input.dispatchEvent(new Event('input',{bubbles:true}));
+                    }
                     var ok=false;
                     try{ ok=document.execCommand('insertText',false,$quotedText); }catch(e){}
                     if(!ok || !input.textContent || !input.textContent.trim()){
@@ -1744,14 +1779,7 @@ class WebBridgeManager(
                     }
                     if(!input.textContent || !input.textContent.trim()){
                       input.textContent=$quotedText;
-                      try{
-                        input.dispatchEvent(new InputEvent('beforeinput',{bubbles:true,cancelable:true,inputType:'insertText',data:$quotedText}));
-                      }catch(e){}
-                      try{
-                        input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:$quotedText}));
-                      }catch(e){
-                        input.dispatchEvent(new Event('input',{bubbles:true}));
-                      }
+                      input.dispatchEvent(new Event('input',{bubbles:true}));
                       try{ input.dispatchEvent(new Event('change',{bubbles:true})); }catch(e){}
                     }
                     var hasContent = !!(input.textContent && input.textContent.trim().length > 0);
@@ -1828,7 +1856,7 @@ class WebBridgeManager(
                     var input=document.querySelector('#editable-message-text, .input-message-input[contenteditable="true"], [contenteditable="true"][aria-label*="Message" i], [contenteditable="true"][aria-label*="Сообщение" i]');
                     if(!input || !input.textContent || !input.textContent.trim()) return JSON.stringify({ok:true,cleared:true});
                     input.focus();
-                    try{ input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:$quotedText})); }catch(e){}
+                    input.dispatchEvent(new Event('input',{bubbles:true}));
                     var btn=document.querySelector('button.send, button.btn-send, .Composer button.send, .btn-send-container button, button[aria-label*="Send" i], button[aria-label*="Отправить" i], button[title*="Send" i], [data-testid="send-button"]');
                     if(btn && !btn.disabled){ btn.click(); return JSON.stringify({ok:true,cleared:false,retried:'CLICK'}); }
                     return JSON.stringify({ok:false,cleared:false,reason:'TG_NOT_CLEARED'});
