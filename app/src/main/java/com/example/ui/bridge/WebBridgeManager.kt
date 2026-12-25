@@ -213,7 +213,11 @@ class WebBridgeManager(
     fun ensureBothCreatedForAutoRelay() {
         if (disposed.get()) return
         ensureTargetCreated(MessengerTarget.MAX, loadIfBlank = true)
-        ensureTargetCreated(MessengerTarget.TELEGRAM, loadIfBlank = true)
+        mainHandler.postDelayed({
+            if (!disposed.get()) {
+                ensureTargetCreated(MessengerTarget.TELEGRAM, loadIfBlank = true)
+            }
+        }, 250L)
     }
 
     fun recreateTarget(target: MessengerTarget) {
@@ -471,20 +475,32 @@ class WebBridgeManager(
             relayDedupMap.clear()
             lastMaxScannedUrl = ""
             lastTgScannedUrl = ""
+            var clearedDiskCache = false
             maxWebViewInstance?.let { wv ->
                 if (_state.value.maxAlive) {
                     runCatching { wv.clearCache(true) }
+                    clearedDiskCache = true
                     runCatching { wv.evaluateJavascript("try{localStorage.clear();sessionStorage.clear();}catch(e){}", null) }
                     _state.update { it.copy(maxError = null, maxCommitted = false, maxWsConnected = false, maxWsAuthed = false) }
-                    runCatching { wv.loadUrl(MessengerTarget.MAX.webUrl) }
+                    mainHandler.postDelayed({
+                        if (!disposed.get() && _state.value.maxAlive) {
+                            runCatching { wv.loadUrl(MessengerTarget.MAX.webUrl) }
+                        }
+                    }, 180L)
                 }
             }
             tgWebViewInstance?.let { wv ->
                 if (_state.value.tgAlive) {
-                    runCatching { wv.clearCache(true) }
+                    if (!clearedDiskCache) {
+                        runCatching { wv.clearCache(true) }
+                    }
                     runCatching { wv.evaluateJavascript("try{localStorage.clear();sessionStorage.clear();}catch(e){}", null) }
                     _state.update { it.copy(tgError = null, tgCommitted = false, tgOpenChatId = "") }
-                    runCatching { wv.loadUrl(MessengerTarget.TELEGRAM.webUrl) }
+                    mainHandler.postDelayed({
+                        if (!disposed.get() && _state.value.tgAlive) {
+                            runCatching { wv.loadUrl(MessengerTarget.TELEGRAM.webUrl) }
+                        }
+                    }, 220L)
                 }
             }
             onLogSessionEvent(
@@ -1415,10 +1431,10 @@ class WebBridgeManager(
             })();
             """.trimIndent()
         )
-        var inserted = false
-
+        var inputFound = false
+        var isField = false
         for (attempt in 0 until 5) {
-            val insertRaw = evaluateJs(
+            val findRaw = evaluateJs(
                 wv,
                 """
                 (function(){
@@ -1457,26 +1473,15 @@ class WebBridgeManager(
                         }
                       }
                     }
-                    if (!input) return JSON.stringify({ ok: false, reason: 'NO_INPUT' });
+                    if (!input) return JSON.stringify({ ok: false });
                     window.__maxLastInputEl = input;
-
-                    var isField = (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT');
-                    function getVal(el) {
-                      return isField ? String(el.value || '') : String(el.textContent || '');
-                    }
-                    function setFieldVal(el, v) {
-                      var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                      var desc = Object.getOwnPropertyDescriptor(proto, 'value');
-                      if (desc && desc.set) desc.set.call(el, v);
-                      else el.value = v;
-                    }
-
+                    var field = (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT');
                     input.focus();
-                    var txt = $quotedText;
-                    if (isField) {
-                      setFieldVal(input, txt);
+                    if (field) {
+                      var proto = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                      var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                      if (desc && desc.set) desc.set.call(input, ''); else input.value = '';
                       input.dispatchEvent(new Event('input', { bubbles: true }));
-                      input.dispatchEvent(new Event('change', { bubbles: true }));
                     } else {
                       try {
                         var r = document.createRange();
@@ -1486,38 +1491,101 @@ class WebBridgeManager(
                         sel.addRange(r);
                         document.execCommand('delete', false, null);
                       } catch(e) {}
-                      if (getVal(input)) {
+                      if (input.textContent) {
                         input.textContent = '';
                         input.dispatchEvent(new Event('input', { bubbles: true }));
                       }
-                      var ok = false;
-                      try { ok = document.execCommand('insertText', false, txt); } catch(e) {}
-                      if (!ok || getVal(input).trim() === '') {
-                        try {
-                          var dt = new DataTransfer();
-                          dt.setData('text/plain', txt);
-                          input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-                        } catch(e) {}
-                      }
-                      if (getVal(input).trim() === '') {
-                        input.textContent = txt;
-                        input.dispatchEvent(new Event('input', { bubbles: true }));
-                        try { input.dispatchEvent(new Event('change', { bubbles: true })); } catch(e) {}
-                      }
                     }
-                    var hasContent = getVal(input).trim().length > 0;
-                    return JSON.stringify({ ok: hasContent, reason: hasContent ? '' : 'EMPTY_AFTER_INSERT' });
+                    return JSON.stringify({ ok: true, isField: field });
                   } catch(e) {
-                    return JSON.stringify({ ok: false, reason: String(e || 'ERR') });
+                    return JSON.stringify({ ok: false });
                   }
                 })();
                 """.trimIndent()
             )
-            if (insertRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true) {
-                inserted = true
+            val findObj = findRaw?.let(::decodeJsonObject)
+            if (findObj?.optBoolean("ok", false) == true) {
+                inputFound = true
+                isField = findObj.optBoolean("isField", false)
                 break
             }
             delay(450)
+        }
+
+        if (!inputFound) {
+            return null // Allow WebSocket fallback
+        }
+
+        var inserted = false
+        if (isField) {
+            val fieldRaw = evaluateJs(
+                wv,
+                """
+                (function(){
+                  try {
+                    var input = window.__maxLastInputEl;
+                    if (!input) return JSON.stringify({ ok: false });
+                    var proto = input.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                    var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                    if (desc && desc.set) desc.set.call(input, $quotedText); else input.value = $quotedText;
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                    input.dispatchEvent(new Event('change', { bubbles: true }));
+                    return JSON.stringify({ ok: String(input.value || '').trim().length > 0 });
+                  } catch(e) { return JSON.stringify({ ok: false }); }
+                })();
+                """.trimIndent()
+            )
+            inserted = fieldRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true
+        } else {
+            // Stage 1..3 separated by async delay so framework microtasks/rAF flush before checking
+            for (stage in 0 until 3) {
+                evaluateJs(
+                    wv,
+                    """
+                    (function(){
+                      try {
+                        var input = window.__maxLastInputEl;
+                        if (!input) return 'NO_INPUT';
+                        var txt = $quotedText;
+                        if (String(input.textContent || '').trim().length > 0) return 'ALREADY_HAS_TEXT';
+                        input.focus();
+                        if ($stage === 0) {
+                          try { document.execCommand('insertText', false, txt); } catch(e) {}
+                        } else if ($stage === 1) {
+                          try {
+                            var dt = new DataTransfer();
+                            dt.setData('text/plain', txt);
+                            input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+                          } catch(e) {}
+                        } else {
+                          input.textContent = txt;
+                          input.dispatchEvent(new Event('input', { bubbles: true }));
+                          try { input.dispatchEvent(new Event('change', { bubbles: true })); } catch(e) {}
+                        }
+                        return 'DISPATCHED';
+                      } catch(e) { return 'ERR'; }
+                    })();
+                    """.trimIndent()
+                )
+                delay(180)
+                val checkRaw = evaluateJs(
+                    wv,
+                    """
+                    (function(){
+                      try {
+                        var input = window.__maxLastInputEl;
+                        if (!input) return JSON.stringify({ ok: false });
+                        var cur = String(input.textContent || '').trim();
+                        return JSON.stringify({ ok: cur.length > 0 });
+                      } catch(e) { return JSON.stringify({ ok: false }); }
+                    })();
+                    """.trimIndent()
+                )
+                if (checkRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true) {
+                    inserted = true
+                    break
+                }
+            }
         }
 
         if (!inserted) {
@@ -1745,15 +1813,16 @@ class WebBridgeManager(
             })();
             """.trimIndent()
         )
-        var inserted = false
+        var inputFound = false
         for (attempt in 0 until 6) {
-            val insertRaw = evaluateJs(
+            val findRaw = evaluateJs(
                 wv,
                 """
                 (function(){
                   try{
                     var input=document.querySelector('#editable-message-text, .input-message-input[contenteditable="true"], [contenteditable="true"][aria-label*="Message" i], [contenteditable="true"][aria-label*="Сообщение" i]');
-                    if(!input)return JSON.stringify({ok:false,reason:'NO_INPUT'});
+                    if(!input)return JSON.stringify({ok:false});
+                    window.__tgLastInputEl=input;
                     input.focus();
                     try{
                       var r=document.createRange();
@@ -1767,34 +1836,68 @@ class WebBridgeManager(
                       input.textContent='';
                       input.dispatchEvent(new Event('input',{bubbles:true}));
                     }
-                    var ok=false;
-                    try{ ok=document.execCommand('insertText',false,$quotedText); }catch(e){}
-                    if(!ok || !input.textContent || !input.textContent.trim()){
-                      try{
-                        var dt = new DataTransfer();
-                        dt.setData('text/plain', $quotedText);
-                        var pasteEvt = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
-                        input.dispatchEvent(pasteEvt);
-                      }catch(e){}
-                    }
-                    if(!input.textContent || !input.textContent.trim()){
-                      input.textContent=$quotedText;
-                      input.dispatchEvent(new Event('input',{bubbles:true}));
-                      try{ input.dispatchEvent(new Event('change',{bubbles:true})); }catch(e){}
-                    }
-                    var hasContent = !!(input.textContent && input.textContent.trim().length > 0);
-                    return JSON.stringify({ok:hasContent, reason: hasContent ? '' : 'EMPTY_AFTER_INSERT'});
+                    return JSON.stringify({ok:true});
                   }catch(e){
-                    return JSON.stringify({ok:false,reason:String(e||'ERR')});
+                    return JSON.stringify({ok:false});
                   }
                 })();
                 """.trimIndent()
             )
-            if (insertRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true) {
-                inserted = true
+            if (findRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true) {
+                inputFound = true
                 break
             }
             delay(650)
+        }
+        if (!inputFound) {
+            return DirectSendResult(false, "Поле ввода TG не найдено", "Убедитесь, что выполнен вход и чат $cleanId открыт")
+        }
+
+        var inserted = false
+        for (stage in 0 until 3) {
+            evaluateJs(
+                wv,
+                """
+                (function(){
+                  try{
+                    var input=window.__tgLastInputEl || document.querySelector('#editable-message-text, .input-message-input[contenteditable="true"], [contenteditable="true"][aria-label*="Message" i], [contenteditable="true"][aria-label*="Сообщение" i]');
+                    if(!input) return 'NO_INPUT';
+                    if(String(input.textContent||'').trim().length > 0) return 'ALREADY_HAS_TEXT';
+                    input.focus();
+                    if($stage === 0){
+                      try{ document.execCommand('insertText',false,$quotedText); }catch(e){}
+                    }else if($stage === 1){
+                      try{
+                        var dt = new DataTransfer();
+                        dt.setData('text/plain', $quotedText);
+                        input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+                      }catch(e){}
+                    }else{
+                      input.textContent=$quotedText;
+                      input.dispatchEvent(new Event('input',{bubbles:true}));
+                      try{ input.dispatchEvent(new Event('change',{bubbles:true})); }catch(e){}
+                    }
+                    return 'DISPATCHED';
+                  }catch(e){ return 'ERR'; }
+                })();
+                """.trimIndent()
+            )
+            delay(180)
+            val checkRaw = evaluateJs(
+                wv,
+                """
+                (function(){
+                  try{
+                    var input=window.__tgLastInputEl || document.querySelector('#editable-message-text, .input-message-input[contenteditable="true"], [contenteditable="true"][aria-label*="Message" i], [contenteditable="true"][aria-label*="Сообщение" i]');
+                    return JSON.stringify({ok: !!(input && String(input.textContent||'').trim().length > 0)});
+                  }catch(e){ return JSON.stringify({ok:false}); }
+                })();
+                """.trimIndent()
+            )
+            if (checkRaw?.let(::decodeJsonObject)?.optBoolean("ok", false) == true) {
+                inserted = true
+                break
+            }
         }
         if (!inserted) {
             return DirectSendResult(false, "Поле ввода TG не найдено", "Убедитесь, что выполнен вход и чат $cleanId открыт")

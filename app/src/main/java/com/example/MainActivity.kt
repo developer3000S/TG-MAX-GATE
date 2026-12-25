@@ -48,6 +48,29 @@ class MainActivity : ComponentActivity() {
             if (seedNewFile.exists() && seedNewFile.length() == 0L) {
                 seedNewFile.delete()
             }
+            val httpCacheDir = java.io.File(cacheDir, "WebView/Default/HTTP Cache")
+            val cacheDirs = listOf(
+                java.io.File(httpCacheDir, "Cache_Data"),
+                java.io.File(httpCacheDir, "Code Cache/js"),
+                java.io.File(httpCacheDir, "Code Cache/wasm")
+            )
+            for (dir in cacheDirs) {
+                var cur: java.io.File? = dir
+                while (cur != null && cur != cacheDir.parentFile) {
+                    if (cur.exists() && !cur.isDirectory) {
+                        cur.delete()
+                    }
+                    cur = cur.parentFile
+                }
+                if (!dir.exists()) {
+                    dir.mkdirs()
+                }
+                if (dir.isDirectory && (!dir.canWrite() || !dir.canRead())) {
+                    dir.setReadable(true, true)
+                    dir.setWritable(true, true)
+                    dir.setExecutable(true, true)
+                }
+            }
         }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
